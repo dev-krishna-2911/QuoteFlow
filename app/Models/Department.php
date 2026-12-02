@@ -1,0 +1,54 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
+
+/**
+ * @property int $id
+ * @property string $name
+ * @property string|null $code
+ * @property string|null $description
+ * @property string $status
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
+ */
+#[Fillable(['name', 'code', 'description', 'status'])]
+class Department extends Model
+{
+    public const STATUS_ACTIVE = 'active';
+
+    public const STATUS_INACTIVE = 'inactive';
+
+    public function isActive(): bool
+    {
+        return $this->status === self::STATUS_ACTIVE;
+    }
+
+    /**
+     * @return HasMany<DepartmentMembership, $this>
+     */
+    public function memberships(): HasMany
+    {
+        return $this->hasMany(DepartmentMembership::class);
+    }
+
+    /**
+     * @return HasMany<FeatureEntitlement, $this>
+     */
+    public function featureEntitlements(): HasMany
+    {
+        return $this->hasMany(FeatureEntitlement::class);
+    }
+
+    /**
+     * @return HasMany<AuditLog, $this>
+     */
+    public function auditLogs(): HasMany
+    {
+        return $this->hasMany(AuditLog::class);
+    }
+}
