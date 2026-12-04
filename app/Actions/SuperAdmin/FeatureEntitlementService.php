@@ -44,10 +44,11 @@ class FeatureEntitlementService
         }
 
         // EMPLOYEE_MANAGEMENT reflects existing employee-management capability and
-        // defaults ON for operational departments when no row exists; a saved
-        // disabled row blocks. All other MVP features default OFF.
-        if ($feature === Feature::EMPLOYEE_MANAGEMENT) {
-            $row = FeatureEntitlement::query()->where('department_id', $department->id)->whereIn('feature', Feature::storageVariants(Feature::EMPLOYEE_MANAGEMENT))->orderByDesc('id')->first();
+        // MANUAL_QUOTATION_CREATION is the module's core write capability; both
+        // default ON for operational departments when no row exists. A saved
+        // disabled row still blocks. All other MVP features default OFF.
+        if (in_array($feature, [Feature::EMPLOYEE_MANAGEMENT, Feature::MANUAL_QUOTATION_CREATION], true)) {
+            $row = FeatureEntitlement::query()->where('department_id', $department->id)->whereIn('feature', Feature::storageVariants($feature))->orderByDesc('id')->first();
 
             if ($row === null) {
                 return $department->isActive();

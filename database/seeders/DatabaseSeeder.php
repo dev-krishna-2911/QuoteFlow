@@ -17,6 +17,10 @@ class DatabaseSeeder extends Seeder
     {
         $this->call(SuperAdminSeeder::class);
 
+        if (! app()->environment('production')) {
+            $this->call(SalesExecutiveDemoDataSeeder::class);
+        }
+
         // User::factory(10)->create();
 
         User::factory()->create([

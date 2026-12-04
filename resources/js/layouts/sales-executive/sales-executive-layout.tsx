@@ -1,15 +1,108 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { Bell, ChevronRight, LogOut, Menu, Receipt } from 'lucide-react';
+import {
+    BarChart3,
+    Bell,
+    CalendarClock,
+    ChevronRight,
+    FilePlus2,
+    LayoutDashboard,
+    LogOut,
+    Menu,
+    Package,
+    UserCircle,
+    Users,
+} from 'lucide-react';
 import { useState } from 'react';
 import PlatformLogo from '@/components/platform-logo';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { useInitials } from '@/hooks/use-initials';
 import { cn } from '@/lib/utils';
 import type { User } from '@/types';
 
-const nav = [{ title: 'Dashboard', href: '/sales-executive', icon: Receipt }];
+const navigation = [
+    { title: 'Dashboard', href: '/sales-executive', icon: LayoutDashboard },
+    {
+        title: 'Create New Quotation',
+        href: '/sales-executive/quotations/create',
+        icon: FilePlus2,
+    },
+    { title: 'Customers', href: '/sales-executive/customers', icon: Users },
+    {
+        title: 'Products & Services',
+        href: '/sales-executive/products',
+        icon: Package,
+    },
+    {
+        title: 'Follow-ups',
+        href: '/sales-executive/follow-ups',
+        icon: CalendarClock,
+    },
+    { title: 'Reports', href: '/sales-executive/reports', icon: BarChart3 },
+    { title: 'My Profile', href: '/sales-executive/profile', icon: UserCircle },
+];
+
+const pageLabels: Record<string, string> = {
+    dashboard: 'Dashboard',
+    quotations: 'Quotations',
+    create: 'Create New Quotation',
+    edit: 'Edit Quotation',
+    customers: 'Customers',
+    products: 'Products & Services',
+    'follow-ups': 'Follow-ups',
+    reports: 'Reports',
+    profile: 'My Profile',
+    integrations: 'Integrations',
+    erp: 'ERP Integration',
+};
+
+function breadcrumbFor(path: string): string[] {
+    const segments = path
+        .replace(/^\/sales-executive\/?/, '')
+        .split('/')
+        .filter(Boolean);
+
+    if (segments.length === 0) {
+        return ['Dashboard'];
+    }
+
+    const labels = segments.map((segment) => {
+        if (/^\d+$/.test(segment)) {
+            return 'Quotation #' + segment;
+        }
+
+        return pageLabels[segment] ?? segment.replace(/-/g, ' ');
+    });
+
+    if (segments[0] === 'quotations' && segments.length === 1) {
+        return ['Quotations'];
+    }
+
+    return labels;
+}
+
+function isActive(path: string, href: string): boolean {
+    if (href === '/sales-executive') {
+        return (
+            path === '/sales-executive' || path === '/sales-executive/dashboard'
+        );
+    }
+
+    if (href === '/sales-executive/quotations/create') {
+        return path.startsWith('/sales-executive/quotations');
+    }
+
+    return path.startsWith(href);
+}
 
 /** Shared layout for the Sales Executive module. Saved QuoteFlow theme. */
 export default function SalesExecutiveLayout({
@@ -21,11 +114,20 @@ export default function SalesExecutiveLayout({
     const { url, props } = usePage();
     const user = props.auth?.user as User | null;
     const { name: platformName } = props as { name?: string };
+    const department = (props as { department?: { name?: string | null } })
+        .department;
     const path = url.split('?')[0];
     const getInitials = useInitials();
+    const crumbs = breadcrumbFor(path);
+
+    const logout = () => {
+        setMobileOpen(false);
+        router.flushAll();
+        router.post('/logout');
+    };
 
     const sidebar = (
-        <aside className="flex w-64 shrink-0 flex-col bg-[#0d1829] text-white">
+        <aside className="flex h-full w-64 shrink-0 flex-col bg-[#0d1829] text-white">
             <div className="flex h-16 items-center gap-3 border-b border-white/10 px-4">
                 <PlatformLogo className="size-9" />
                 <div className="grid leading-tight">
@@ -39,15 +141,14 @@ export default function SalesExecutiveLayout({
             </div>
             <nav
                 aria-label="Sales Executive navigation"
-                className="flex-1 px-3 py-4"
+                className="flex-1 overflow-y-auto px-3 py-4"
             >
+                <p className="px-3 pb-2 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                    Workspace
+                </p>
                 <ul className="flex flex-col gap-1">
-                    {nav.map((item) => {
-                        const isActive =
-                            item.href === '/sales-executive'
-                                ? path === '/sales-executive' ||
-                                  path === '/sales-executive/dashboard'
-                                : path.startsWith(item.href);
+                    {navigation.map((item) => {
+                        const active = isActive(path, item.href);
                         const Icon = item.icon;
 
                         return (
@@ -55,11 +156,11 @@ export default function SalesExecutiveLayout({
                                 <Link
                                     href={item.href}
                                     onClick={() => setMobileOpen(false)}
-                                    aria-current={isActive ? 'page' : undefined}
+                                    aria-current={active ? 'page' : undefined}
                                     className={cn(
-                                        'flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium',
-                                        isActive
-                                            ? 'bg-blue-600 text-white'
+                                        'flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors',
+                                        active
+                                            ? 'bg-blue-600 text-white shadow-sm'
                                             : 'text-slate-300 hover:bg-white/5 hover:text-white',
                                     )}
                                 >
@@ -72,13 +173,24 @@ export default function SalesExecutiveLayout({
                 </ul>
             </nav>
             <div className="border-t border-white/10 p-3">
+                <div className="mb-2 flex items-center gap-2 rounded-lg bg-white/5 px-3 py-2">
+                    <Avatar className="size-8">
+                        <AvatarFallback className="bg-blue-600 text-xs font-semibold text-white">
+                            {user ? getInitials(user.name) : '?'}
+                        </AvatarFallback>
+                    </Avatar>
+                    <div className="min-w-0 leading-tight">
+                        <p className="truncate text-sm font-medium text-white">
+                            {user?.name ?? 'Sales Executive'}
+                        </p>
+                        <p className="truncate text-xs text-slate-400">
+                            {department?.name ?? 'Sales Executive'}
+                        </p>
+                    </div>
+                </div>
                 <button
                     type="button"
-                    onClick={() => {
-                        setMobileOpen(false);
-                        router.flushAll();
-                        router.post('/logout');
-                    }}
+                    onClick={logout}
                     className="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-300 hover:bg-white/5 hover:text-white"
                 >
                     <LogOut className="size-4" aria-hidden />
@@ -101,11 +213,11 @@ export default function SalesExecutiveLayout({
                     <SheetTitle className="sr-only">
                         Sales Executive navigation
                     </SheetTitle>
-                    <div className="w-full [&>aside]:w-full">{sidebar}</div>
+                    {sidebar}
                 </SheetContent>
             </Sheet>
             <div className="flex min-w-0 flex-1 flex-col">
-                <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6">
+                <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6">
                     <div className="flex min-w-0 items-center gap-3">
                         <Button
                             type="button"
@@ -120,43 +232,130 @@ export default function SalesExecutiveLayout({
                         <PlatformLogo className="size-8 lg:hidden" />
                         <nav aria-label="Breadcrumb" className="min-w-0">
                             <ol className="flex items-center gap-1.5 text-sm text-slate-500">
-                                <li className="truncate">
-                                    {platformName || 'Sales Executive'}
+                                <li className="hidden truncate sm:block">
+                                    {platformName || 'QuoteFlow'}
                                 </li>
-                                <li aria-hidden className="text-slate-300">
+                                <li
+                                    aria-hidden
+                                    className="hidden text-slate-300 sm:block"
+                                >
                                     <ChevronRight className="size-3.5" />
                                 </li>
-                                <li className="font-medium text-slate-900">
-                                    Dashboard
-                                </li>
+                                {crumbs.map((crumb, index) => (
+                                    <li
+                                        key={`${crumb}-${index}`}
+                                        className={cn(
+                                            'flex min-w-0 items-center gap-1.5',
+                                            index === crumbs.length - 1
+                                                ? 'font-medium text-slate-900'
+                                                : 'text-slate-500',
+                                        )}
+                                    >
+                                        {index > 0 && (
+                                            <span
+                                                aria-hidden
+                                                className="text-slate-300"
+                                            >
+                                                <ChevronRight className="size-3.5" />
+                                            </span>
+                                        )}
+                                        <span className="truncate">
+                                            {crumb}
+                                        </span>
+                                    </li>
+                                ))}
                             </ol>
                         </nav>
                     </div>
                     <div className="flex items-center gap-2 sm:gap-3">
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Notifications"
-                            className="text-slate-500"
-                        >
-                            <Bell className="size-5" />
-                        </Button>
-                        <div className="flex items-center gap-2">
-                            <Avatar className="size-8 rounded-full">
-                                <AvatarFallback className="rounded-lg bg-blue-600 text-xs font-semibold text-white">
-                                    {user ? getInitials(user.name) : '?'}
-                                </AvatarFallback>
-                            </Avatar>
-                            <span className="hidden min-w-0 sm:grid sm:leading-tight">
-                                <span className="truncate text-sm font-medium text-slate-900">
-                                    {user?.name ?? 'Sales Executive'}
-                                </span>
-                                <span className="truncate text-xs text-slate-500">
-                                    Sales Executive
-                                </span>
-                            </span>
-                        </div>
+                        <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label="Notifications"
+                                    className="relative text-slate-500"
+                                >
+                                    <Bell className="size-5" />
+                                    <span className="absolute top-2 right-2 size-1.5 rounded-full bg-blue-600" />
+                                </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-72">
+                                <DropdownMenuLabel>
+                                    Notifications
+                                </DropdownMenuLabel>
+                                <DropdownMenuSeparator />
+                                <div className="px-2 py-3 text-sm text-slate-500">
+                                    No new notifications. Follow-up reminders
+                                    appear here once scheduled.
+                                </div>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                        <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                                <button
+                                    type="button"
+                                    className="flex items-center gap-2 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                                    aria-label="Open profile menu"
+                                >
+                                    <Avatar className="size-9">
+                                        <AvatarFallback className="bg-blue-600 text-xs font-semibold text-white">
+                                            {user
+                                                ? getInitials(user.name)
+                                                : '?'}
+                                        </AvatarFallback>
+                                    </Avatar>
+                                    <span className="hidden min-w-0 text-left sm:grid sm:leading-tight">
+                                        <span className="truncate text-sm font-medium text-slate-900">
+                                            {user?.name ?? 'Sales Executive'}
+                                        </span>
+                                        <span className="truncate text-xs text-slate-500">
+                                            {department?.name ??
+                                                'Sales Executive'}
+                                        </span>
+                                    </span>
+                                </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-60">
+                                <DropdownMenuLabel className="font-normal">
+                                    <div className="grid leading-tight">
+                                        <span className="truncate text-sm font-medium text-slate-900">
+                                            {user?.name ?? 'Sales Executive'}
+                                        </span>
+                                        <span className="truncate text-xs text-slate-500">
+                                            {user?.email}
+                                        </span>
+                                        <span className="mt-1 text-xs font-medium text-blue-600">
+                                            Sales Executive
+                                            {department?.name
+                                                ? ` · ${department.name}`
+                                                : ''}
+                                        </span>
+                                    </div>
+                                </DropdownMenuLabel>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem asChild>
+                                    <Link href="/sales-executive/profile">
+                                        <UserCircle className="size-4" />
+                                        My Profile
+                                    </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem asChild>
+                                    <Link href="/settings/security">
+                                        Security & password
+                                    </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                    onSelect={logout}
+                                    className="text-red-600 focus:text-red-600"
+                                >
+                                    <LogOut className="size-4" />
+                                    Logout
+                                </DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
                     </div>
                 </header>
                 <main className="min-w-0 flex-1 p-4 sm:p-6">{children}</main>

@@ -47,20 +47,20 @@ test('dashboard exposes platform activity in the last 24 hours from audit logs',
         ->assertInertia(fn ($page) => $page->where('stats.platformActivity24h', 1));
 });
 
-test('dashboard does not invent quotation or customer data', function () {
+test('dashboard reports real zero quotation and customer data', function () {
     $admin = saAdmin();
 
     $this->actingAs($admin)
         ->get(route('super-admin.dashboard'))
         ->assertOk()
         ->assertInertia(fn ($page) => $page
-            ->where('stats.hasQuotationData', false)
-            ->where('stats.totalQuotations', null)
-            ->where('stats.totalCustomers', null)
-            ->where('stats.quotations', null)
-            ->where('stats.customers', null)
-            ->where('monthlyQuotationTrends.hasQuotationData', false)
-            ->where('monthlyQuotationTrends.trends', []));
+            ->where('stats.hasQuotationData', true)
+            ->where('stats.totalQuotations', 0)
+            ->where('stats.totalCustomers', 0)
+            ->where('stats.quotations', 0)
+            ->where('stats.customers', 0)
+            ->where('monthlyQuotationTrends.hasQuotationData', true)
+            ->has('monthlyQuotationTrends.trends', 6));
 });
 
 test('top departments are ranked from real membership data', function () {
@@ -78,7 +78,7 @@ test('top departments are ranked from real membership data', function () {
         ->assertOk()
         ->assertInertia(fn ($page) => $page
             ->where('topDepartments.items.0.name', 'Big')
-            ->where('topDepartments.items.0.quotationCount', null));
+            ->where('topDepartments.items.0.quotationCount', 0));
 });
 
 test('recent platform activities come from audit logs and support filtering + pagination', function () {

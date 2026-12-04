@@ -32,6 +32,7 @@ class FeatureEntitlementController extends Controller
         Feature::SECURE_QUOTATION_LINKS,
         Feature::CSV_IMPORT,
         Feature::CSV_EXPORT,
+        Feature::MANUAL_QUOTATION_CREATION,
     ];
 
     public function index(Request $request, FeatureEntitlementService $featureEntitlements): Response

@@ -5,9 +5,11 @@ namespace App\Http\Controllers\SuperAdmin;
 use App\Actions\SuperAdmin\SuperAdminPermissions;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
+use App\Models\Customer;
 use App\Models\Department;
 use App\Models\DepartmentMembership;
 use App\Models\FeatureEntitlement;
+use App\Models\Quotation;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
@@ -87,11 +89,11 @@ class SuperAdminController extends Controller
                 // Master spec keys.
                 'totalEmployees' => $totalEmployees,
                 'platformActivity24h' => $platformActivity24h,
-                // No quotation/customer/product tables exist in this codebase.
-                'quotations' => null,
-                'customers' => null,
-                'totalQuotations' => null,
-                'totalCustomers' => null,
+                // Department-scoped business data now exists in this codebase.
+                'quotations' => Quotation::count(),
+                'customers' => Customer::count(),
+                'totalQuotations' => Quotation::count(),
+                'totalCustomers' => Customer::count(),
                 'hasQuotationData' => $hasQuotationData,
             ],
             'recentAuditEvents' => $recentAuditEvents,
@@ -152,8 +154,7 @@ class SuperAdminController extends Controller
     }
 
     /**
-     * Monthly Quotation Trends. Real data only. This codebase has no
-     * `quotations` table, so an empty series + `hasQuotationData=false` is returned.
+     * Monthly Quotation Trends from real department quotation data.
      *
      * @return array{hasQuotationData:bool, trends:array<int, array{month:string, label:string, created:int, approved:int}>}
      */
@@ -161,10 +162,29 @@ class SuperAdminController extends Controller
     {
         $hasQuotationData = Schema::hasTable('quotations');
 
-        return [
-            'hasQuotationData' => $hasQuotationData,
-            'trends' => [],
-        ];
+        if (! $hasQuotationData) {
+            return ['hasQuotationData' => false, 'trends' => []];
+        }
+
+        $trends = [];
+        $now = now()->startOfMonth();
+
+        for ($monthsAgo = 5; $monthsAgo >= 0; $monthsAgo--) {
+            $start = $now->copy()->subMonths($monthsAgo)->startOfMonth();
+            $end = $start->copy()->endOfMonth();
+
+            $trends[] = [
+                'month' => $start->format('Y-m'),
+                'label' => $start->format('M Y'),
+                'created' => Quotation::query()->whereBetween('created_at', [$start, $end])->count(),
+                'approved' => Quotation::query()
+                    ->whereIn('status', [Quotation::STATUS_APPROVED, Quotation::STATUS_SENT, Quotation::STATUS_ACCEPTED])
+                    ->whereBetween('approved_at', [$start, $end])
+                    ->count(),
+            ];
+        }
+
+        return ['hasQuotationData' => true, 'trends' => $trends];
     }
 
     /**
@@ -177,6 +197,39 @@ class SuperAdminController extends Controller
     {
         $hasQuotationData = Schema::hasTable('quotations');
 
+        if ($hasQuotationData) {
+            $departments = Department::query()
+                ->withCount([
+                    'memberships' => fn ($query) => $query->where('status', DepartmentMembership::STATUS_ACTIVE),
+                    'quotations',
+                ])
+                ->withSum('quotations as quotation_value', 'total')
+                ->orderByDesc('quotations_count')
+                ->orderBy('name')
+                ->limit(5)
+                ->get();
+
+            $max = max(1, (int) $departments->max(fn (Department $department): int => (int) $department->getAttribute('quotations_count')));
+
+            $items = $departments->map(fn (Department $department): array => [
+                'id' => $department->id,
+                'name' => $department->name,
+                'code' => $department->code,
+                'status' => $department->status,
+                'members' => (int) $department->getAttribute('memberships_count'),
+                'quotationCount' => (int) $department->getAttribute('quotations_count'),
+                'quotationValue' => round((float) ($department->getAttribute('quotation_value') ?? 0), 2),
+                'value' => (int) $department->getAttribute('quotations_count'),
+                'progress' => round(((int) $department->getAttribute('quotations_count')) / $max, 4),
+            ])->all();
+
+            return [
+                'hasQuotationData' => true,
+                'rankedBy' => 'quotations',
+                'items' => $items,
+            ];
+        }
+
         $departments = Department::query()
             ->withCount(['memberships' => fn ($query) => $query->where('status', DepartmentMembership::STATUS_ACTIVE)])
             ->orderByDesc('memberships_count')
@@ -184,7 +237,7 @@ class SuperAdminController extends Controller
             ->limit(5)
             ->get();
 
-        $max = max(1, (int) $departments->max(fn (Department $d) => (int) $d->getAttribute('memberships_count')));
+        $max = max(1, (int) $departments->max(fn (Department $department): int => (int) $department->getAttribute('memberships_count')));
 
         $items = $departments->map(fn (Department $department): array => [
             'id' => $department->id,
@@ -199,9 +252,7 @@ class SuperAdminController extends Controller
         ])->all();
 
         return [
-            'hasQuotationData' => $hasQuotationData,
-            // No `quotations` table exists in this codebase, so ranking is by
-            // active membership. Never claims quotation-volume ranking.
+            'hasQuotationData' => false,
             'rankedBy' => 'members',
             'items' => $items,
         ];

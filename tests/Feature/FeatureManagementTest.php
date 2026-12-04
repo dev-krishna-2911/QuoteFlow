@@ -55,6 +55,7 @@ test('MVP feature keys are stable and canonical', function () {
         'DEPARTMENT_ACTIVE',
         'CSV_IMPORT',
         'CSV_EXPORT',
+        'MANUAL_QUOTATION_CREATION',
     ]);
     expect(Feature::normalize('csv_import'))->toBe('CSV_IMPORT');
     expect(Feature::isValid('CSV_IMPORT'))->toBeTrue();
@@ -75,6 +76,51 @@ test('super admin can enable and disable a department feature; persists after re
 
     // no duplicate entitlement rows
     expect(FeatureEntitlement::where('department_id', $dept->id)->whereIn('feature', ['CSV_IMPORT', 'csv_import'])->count())->toBe(1);
+});
+
+test('super admin can toggle ERP/API integration per department with audit and isolation', function () {
+    $admin = faSuperAdmin();
+    $deptA = faDepartment('Alpha');
+    $deptB = faDepartment('Beta');
+
+    $this->actingAs($admin)->put(route('super-admin.features.update'), [
+        'department_id' => $deptA->id,
+        'feature' => Feature::ERP_API_INTEGRATION,
+        'enabled' => true,
+    ])->assertRedirect();
+
+    $row = FeatureEntitlement::where('department_id', $deptA->id)
+        ->where('feature', Feature::ERP_API_INTEGRATION)
+        ->sole();
+
+    $enabledLog = AuditLog::where('action', 'feature.enabled')
+        ->where('department_id', $deptA->id)
+        ->latest('id')
+        ->first();
+
+    expect($row->enabled)->toBeTrue()
+        ->and($row->changed_by)->toBe($admin->id)
+        ->and($row->changed_at)->not->toBeNull()
+        ->and($enabledLog)->not->toBeNull()
+        ->and($enabledLog->metadata['feature_key'] ?? $enabledLog->metadata['feature'])->toBe(Feature::ERP_API_INTEGRATION)
+        ->and(FeatureEntitlement::where('department_id', $deptB->id)->where('feature', Feature::ERP_API_INTEGRATION)->exists())->toBeFalse();
+
+    $this->actingAs($admin)->put(route('super-admin.features.update'), [
+        'department_id' => $deptA->id,
+        'feature' => Feature::ERP_API_INTEGRATION,
+        'enabled' => false,
+    ])->assertRedirect();
+
+    $row->refresh();
+    $disabledLog = AuditLog::where('action', 'feature.disabled')
+        ->where('department_id', $deptA->id)
+        ->latest('id')
+        ->first();
+
+    expect($row->enabled)->toBeFalse()
+        ->and($row->changed_by)->toBe($admin->id)
+        ->and($disabledLog)->not->toBeNull()
+        ->and($disabledLog->metadata['feature_key'] ?? $disabledLog->metadata['feature'])->toBe(Feature::ERP_API_INTEGRATION);
 });
 
 test('invalid feature key is rejected and no audit/false success', function () {
@@ -300,7 +346,7 @@ test('sales executive feature access exposed; unrelated functionality not broken
             ->component('sales-executive/dashboard')
             ->has('featureAccess')
             ->where('featureAccess.SECURE_QUOTATION_LINKS', true)
-            ->where('hasQuotationData', false));
+            ->where('hasQuotationData', true));
 });
 
 // ---------------- Audit logging ----------------
@@ -354,7 +400,7 @@ test('feature management page renders real departments + MVP features + history'
         ->assertOk()
         ->assertInertia(fn ($page) => $page
             ->component('super-admin/features/index')
-            ->has('mvpFeatures', 6)
+            ->has('mvpFeatures', 7)
             ->has('employeeFeatures')
             ->has('departmentPermissions')
             ->has('employeePermissions')
@@ -480,7 +526,7 @@ test('selected department shows its saved permission values, not defaults', func
             ->where('departmentPermissions.0.features.ERP_API_INTEGRATION.enabled', false)
             ->where('departmentPermissions.0.features.DEPARTMENT_ACTIVE.enabled', true)
             ->where('filters.feature_search', 'csv')
-            ->has('mvpFeatures', 6));
+            ->has('mvpFeatures', 7));
 });
 
 test('department status reflected on the feature page after an entitlement change', function () {

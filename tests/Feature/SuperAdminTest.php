@@ -53,8 +53,8 @@ test('super admin can view the dashboard with real stats', function () {
             ->where('stats.totalDepartments', 1)
             ->where('stats.activeDepartments', 1)
             ->where('stats.superAdmins', 1)
-            ->where('stats.hasQuotationData', false)
-            ->where('stats.quotations', null));
+            ->where('stats.hasQuotationData', true)
+            ->where('stats.quotations', 0));
 });
 
 test('super admin can create a department and an audit record is written', function () {
