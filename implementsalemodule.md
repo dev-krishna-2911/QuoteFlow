@@ -15,18 +15,18 @@
 
 ## Phase tracking
 
-| Phase | Description                           | Status                                                                                  | Completion date |
-| ----- | ------------------------------------- | --------------------------------------------------------------------------------------- | --------------- |
-| 1     | Existing application audit            | Completed                                                                               | 2026-12-09      |
-| 2     | Prototype and documentation analysis  | Completed                                                                               | 2026-12-09      |
-| 3     | Navigation and shared UI integration  | Completed                                                                               | 2026-12-09      |
-| 4     | Create Quotation                      | Not Started                                                                             | —               |
-| 5     | Manage Quotations                     | In Progress (list page done in Phase 3; history, approver view and expiry actions left) | —               |
-| 6     | Lead Management                       | Completed (step 10)                                                                     | 2026-12-10      |
-| 7     | Follow-ups Management                 | Completed (step 11)                                                                     | 2026-12-10      |
-| 8     | Backend, database and API integration | Not Started (runs alongside phases 4–7)                                                 | —               |
-| 9     | Testing and quality assurance         | Not Started                                                                             | —               |
-| 10    | Final verification                    | Not Started                                                                             | —               |
+| Phase | Description                           | Status                                                                                    | Completion date |
+| ----- | ------------------------------------- | ----------------------------------------------------------------------------------------- | --------------- |
+| 1     | Existing application audit            | Completed                                                                                 | 2026-12-09      |
+| 2     | Prototype and documentation analysis  | Completed                                                                                 | 2026-12-09      |
+| 3     | Navigation and shared UI integration  | Completed                                                                                 | 2026-12-09      |
+| 4     | Create Quotation                      | Completed (steps 1–9, 12, 15, 17)                                                         | 2026-12-10      |
+| 5     | Manage Quotations                     | Completed (history step 11, approver list step 9; quotation archive not in the prototype) | 2026-12-10      |
+| 6     | Lead Management                       | Completed (step 10)                                                                       | 2026-12-10      |
+| 7     | Follow-ups Management                 | Completed (step 11)                                                                       | 2026-12-10      |
+| 8     | Backend, database and API integration | Completed (alongside phases 4–7)                                                          | 2026-12-10      |
+| 9     | Testing and quality assurance         | Completed (371 tests, 369 passed, 2 skipped)                                              | 2026-12-10      |
+| 10    | Final verification                    | Completed (step 16, step 17 browser check)                                                | 2026-12-10      |
 
 ---
 
@@ -222,15 +222,15 @@ Legend: ✅ exists · 🟡 partial · ❌ missing.
 
 The user asked for **every prototype feature to work in the real app**, email included, with security, continuing automatically without a "continue" per step.
 
-| ID  | Question                                  | Decision                                                                                                                                                                                                         |
-| --- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D-G | Pictures from JPEG photos (GD has no JPEG) | **Convert in the browser** to an 800 px PNG; the server checks and re-saves with GD.                                                                                                                             |
-| D-H | New Composer packages                      | **`phpoffice/phpspreadsheet` approved** (Excel import of lines and items). **`phpoffice/phpword` and `symfony/html-sanitizer` not approved.**                                                                       |
-| D-I | New npm packages                           | **`pdfjs-dist` approved** (PDF letterheads and datasheets turned into page pictures in the browser). **`docx-preview` not approved.**                                                                             |
-| D-J | Word fill-in templates (E3)                | **Left out**: PHPWord was not approved. Download Word, Word markers and the Word preview are not built.                                                                                                          |
+| ID  | Question                                   | Decision                                                                                                                                                                                                               |
+| --- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D-G | Pictures from JPEG photos (GD has no JPEG) | **Convert in the browser** to an 800 px PNG; the server checks and re-saves with GD.                                                                                                                                   |
+| D-H | New Composer packages                      | **`phpoffice/phpspreadsheet` approved** (Excel import of lines and items). **`phpoffice/phpword` and `symfony/html-sanitizer` not approved.**                                                                          |
+| D-I | New npm packages                           | **`pdfjs-dist` approved** (PDF letterheads and datasheets turned into page pictures in the browser). **`docx-preview` not approved.**                                                                                  |
+| D-J | Word fill-in templates (E3)                | **Left out**: PHPWord was not approved. Download Word, Word markers and the Word preview are not built.                                                                                                                |
 | D-K | Edit manually (E4), security               | **Built without HTML**: typed changes are stored as plain text runs with only bold / italic / underline marks, so React escapes everything and no sanitizer package is needed. No HTML from the client is ever stored. |
-| D-L | Hand-typed totals                          | **Always re-approve.** Any hand edit needs approval; the approver sees the typed page next to the server's own totals with differences flagged; editing after approval sends it back for approval.               |
-| D-M | Email                                      | **Real queued emails**, sent through Laravel's mail settings. `.env` stays on the log mailer until the user adds SMTP details.                                                                                     |
+| D-L | Hand-typed totals                          | **Always re-approve.** Any hand edit needs approval; the approver sees the typed page next to the server's own totals with differences flagged; editing after approval sends it back for approval.                     |
+| D-M | Email                                      | **Real queued emails**, sent through Laravel's mail settings. `.env` stays on the log mailer until the user adds SMTP details.                                                                                         |
 
 ### Build order for everything that is left
 
@@ -1253,8 +1253,283 @@ Every "To build" list in `newquotation.md` (P1–P14, E1–E6), "What the protot
 **Confirmed as already built or decided:** sidebar order and old addresses (P1), approval table and Continue draft (P2), every P3 sub-page, the P4 workflow with return, unlock, revisions and emails, P5–P11, the public link, print and PDF on one design (P13, P14), and E1, E2, E4, E5 (CSV and pasted rows) and E6.
 
 **Not built, by decision or blocker:**
+
 - **E3 Word templates:** left out (PHPWord not approved, D-J).
-- **Excel import (E5, P7.7, item 7):** waits for PhpSpreadsheet to be installed.
+- **Excel import (E5, P7.7, item 7):** built in step 17 without PhpSpreadsheet.
+
+### Step 17: Excel import, built in-house (item 7). **Done 2026-12-10.**
+
+PhpSpreadsheet could not be installed (see Known bugs or blockers), so on the user's instruction a small built-in reader does the job with PHP's own zip and XML tools. No new package was added.
+
+- **`App\Support\XlsxReader`** reads `.xlsx` / `.xlsm`:
+    - Lists the sheets (hidden ones marked); the first visible sheet is the default.
+    - Streams rows, with shared strings, inline strings, numbers and dates (date formats turn into `Y-m-d`).
+    - Formulas are never run; only the value Excel saved is used.
+    - Pictures per row: pictures placed in a cell (Excel's newer "Place in cell") and floating pictures, by the row they start on.
+    - Safety: `.xls` and non-zip files are refused with a plain message; DOCTYPE/ENTITY is refused (no XXE); no network; every part has a size cap (zip bombs); paths outside the zip and external links are ignored; a picture must really be PNG, JPEG, GIF or WebP; caps of 60 pictures, 5 MB each, 25 MB in all.
+- **`App\Support\XlsxWriter`** writes the two sample files.
+- **E5 line import (Create/Edit quotation → Import):**
+    - Accepts Excel up to 10 MB, with a sheet chooser.
+    - Rows matching a saved **Item** (by code, then name) become **Saved item** lines (blue). They load the item's specs and supply. A fixed-price item's discount is capped.
+    - Pictures in the sheet come with their row and show as thumbnails. A **Photo** column can name pictures chosen in the dialog. All pictures go through the normal picture upload, which redraws them.
+    - **Use the customer from the file** (name, company, phone, email columns). A saved customer of the department is matched by phone, then email, then company, and selected; otherwise the New customer dialog opens filled in.
+    - **Keep the file as the customer requirement** puts the rows into the requirement checklist ("From the import file").
+    - **Download sample file** link.
+- **P7.7 Items import (Items page → Import from Excel):**
+    - Sheets: **Items**, and optional **Specs** and **Sub-products**, found by name; a CSV is read as the Items sheet only.
+    - **Skip** or **Update** for items that already exist (same code, or same name). An update is saved as a new version and keeps what the file does not mention (photo, datasheet, keywords, and sub-products when the file lists none).
+    - The preview saves nothing. Each row shows New / Update / Skip / Problem with its reasons, plus spec and sub-product counts. File-level problems (a spec or sub-product row for an unknown item) are listed.
+    - A sub-product is linked, in order, to: an item in the same file, a saved item, a catalog product, otherwise kept as a typed name.
+    - Refused: an item inside itself, two items inside each other, bad numbers, unknown item types, and fixed prices from someone who is not an approver. Every row goes through the same save rules as the item editor (`ItemLibrary::normalize`).
+    - Import runs in one transaction and is audited (`item.imported`). Caps: 300 items, 5000 spec or sub-product rows.
+    - **Download sample file**.
+- **Access:** both imports need `quotations.create` with Manual quotation creation, plus the department's **CSV import** feature (checked in the controller and on the route; the employee override still narrows it).
+- **Bug found and fixed while testing:** a sub-product pointing to another row of the same file that is an existing item (updated or skipped) lost its link. Existing rows are now linked by their own id.
+- **Tests:** 5 unit tests for the reader (reading, dates, pictures, refusals, zip bomb), 1 for the Excel line import, 4 for the Items import (preview and import with specs, sub-products, update and skip; approver and fixed price; feature gate, override, CSV and bad input; sample files open and import cleanly).
+- **Browser check (database copy):**
+    - Items: an .xlsx with Items, Specs and Sub-products imported 2 items with 2 specs and 2 sub-products (one linked to the other new item); a bad price was shown as a Problem and not saved. Re-reading the same file showed Skip.
+    - Quotation: an .xlsx with a floating picture and customer columns. The picture thumbnail showed; the saved customer matched by phone was selected; the requirement was filled from the file; **Add all** added both lines, with the picture uploaded on the first.
+    - The Items import dialog was first dark on the dark theme (unreadable names). It now uses the same light card as the other dialogs.
+
+### Step 18: Create page laid out like the prototype, Download PDF. **Done 2026-12-10.**
+
+Asked by the user with a screenshot of the prototype's Create page.
+
+- **Status strip** above the form: the number (or "Not saved yet"), Draft, the layout, Issued and Valid until (click to jump), **Import from file**, **Save and send** (jumps to the buttons) and **Back to dashboard**.
+- **Left column, in the prototype's order:** Quotation title (with assigned Sales Executive, currency and layout), **1 Customer**, **2 Items**, **Freight and other charges**, **3 Terms** (issue date, valid until and validity now live here), **From and signature** (moved out of Items into its own card), **Checks**.
+- **Right column:** Customer requirement, Live preview, then **Summary and actions** under the preview: totals, auto-save note, Save draft, Generate quotation link, Submit for approval, **Download PDF** (new) and Cancel. The column is no longer a sticky scroll box, so the buttons follow the preview.
+- **Download PDF:** saves the quotation as a draft first (also on a new page nobody changed yet), then downloads the PDF from the existing `quotations/{id}/pdf/download` route (department-checked, audited). If it cannot be saved yet, it is disabled or says what is missing.
+- Nothing was removed; only the order and the cards changed. No PHP changed.
+- **Checks:** types, lint, build. Browser on a database copy: full-page screenshot matches the prototype order; Download PDF on an untouched new page saved draft QTN-20261210-FOB817 and downloaded a real 97 KB PDF; the strip then showed the number.
+- **Not copied from the prototype:** the Activity card (email history and history stay on the quotation's own page) and the strip's **More** menu (Print and View PDF stay on the quotation page).
+
+### Step 19: Create page matched to the prototype screenshot. **Done 2026-12-10.**
+
+Asked by the user with the prototype's full-page screenshot ("create like this UI").
+
+- **Heading:** "Three steps: customer, items, terms…", with **Import from file** and **Change layout** beside it (the form now renders the heading; Create and Edit pass title, description and their own buttons; Edit passes its approval banners).
+- **Action bar:** number or "Not saved yet", Draft, department, Layout (opens Change layout), Issued and Valid until, an amber **Fix before submitting (n)** that jumps to Checks. Second row: **Back to dashboard**, **More** (Save draft, Generate quotation link, Download PDF, Totals and all actions) and **Submit for approval**.
+- **Title card:** "optional, printed under “QUOTATION”", plus assigned Sales Executive and currency. The layout picker moved into the **Change layout** dialog.
+- **1 Customer:** one search box (name, company, phone or email; a phone or email is searched the precise way). Below it **Customer name\***, **Phone\***, Company, Email and **Address and GST**. Leaving those fields with a name and a phone saves the customer to Customers and picks it (D11: a saved customer with the same phone is used instead), through the existing `customers/json` endpoint. **Use this customer** does the same by click. A new quotation now starts with no customer, as in the prototype.
+- **2 Items:** the add buttons sit under the description as light buttons; **Import** is now **Import from file**.
+- **3 Terms:** a summary (Payment, Delivery, Warranty, Valid for, and Notes/Other terms when filled) with **Change**, which opens the dates and the editors (**Save as my default** shows there). Errors in those fields open it automatically.
+- **From and signature:** switches **Hide all images** (moved out of Items; disabled without pictures), **Print signature** (disabled without a signature image) and **Edit for this quotation** (on opens the dialog, off goes back to the profile), and a profile chip with initials and the signature.
+- **Checks:** red **Fix before submitting or sending**, blue **Needed before sending**, amber **Heads-up (not blocking)** boxes.
+- **Right column:** Customer requirement, Live preview, Summary and actions (kept under the preview, as asked in step 18), and a new **Activity** card (email history and history; filled on Edit from the existing payload).
+- **No PHP changed.** Types, lint and build pass.
+- **Browser check (database copy):** full page matches the screenshot's order; typed customer "Kiran Patel" was added to Customers and picked, Checks and the Fix chip updated; Terms Change/Done; Change layout dialog; Edit for this quotation switch opened its dialog; More → Download PDF downloaded the PDF; the Edit page showed its buttons and the Activity history. No JS errors.
+
+### Step 20: Import from file laid out like the prototype (before and after). **Done 2026-12-10.**
+
+Asked by the user with three prototype screenshots: the empty dialog, the dialog after a file is read, and the Create page after "Show N items in one click".
+
+- **Before a file:** "Import items from a file", a dashed **drop zone** (drag a file onto it, or **Choose file**; the file is read straight away), **Download sample file**, and **Or paste rows copied from Excel or Google Sheets** with **Read pasted rows**. The tabs are gone.
+- **After reading:** the file chip, the **sheet** picker, the row count and **Choose another file**; then
+    1. **Match the columns:** a table of *Column in your file / Example / Use it as*, and **The first row holds the column names** (new server option `header`: on, off or guessed). Column choices are **remembered in the browser** for files with the same headings and applied on the next read.
+    2. **Check the rows:** tick, row, item with its status chip and "Photo from the Excel sheet", an **editable quantity** (1–100000), price and photo; plus the Photo-column picture picker.
+    3. **Options:** use the customer from the file (with Saved/New customer), keep the file as the requirement, and how Add in one click works.
+- **Footer:** Cancel and **Show N items in one click**.
+- **After, on the Create page:** the chips sit in one row (**Add in one click: file:** with picture thumbnails, **+ Add all N**, **× Clear list**); the chosen customer is a compact card (initials, name - company, phone · email, **Saved customer**, **Details**, **Change**); **Activity** notes "N items from file ready to add in one click".
+- **Server:** `QuotationLineImporter::parseRecords()` takes `?bool $header` and returns an `example` per column (first filled cell, up to 60 characters). `header` is validated as a boolean.
+- **Tests:** 1 new (guessed heading with examples; told there is no heading, so the first row becomes a line; a bad `header` value is refused).
+- **Browser check (database copy):** the empty dialog and the read dialog match the screenshots; lines.xlsx was read on choosing it; the quantity changed to 6 in the dialog arrived as "6 × Steel bottle 1 L"; the customer matched by phone (Northwind Labs) was picked as a compact card; Activity showed the import. No JS errors.
+
+### Step 21: Items card laid out like the prototype. **Done 2026-12-10.**
+
+Asked by the user with a prototype screenshot of the Items card. Front end only; no PHP changed.
+
+- **Header:** "Type any item: a bottle, a pen, a machine, a service. A new empty line appears as you fill one. **Add group** puts items under one heading…". The toolbar has plain buttons: **New library item**, **Import from file**, **Add group**, **Repeat past items** and **All lines**. Add catalog item, Add item and Add custom line are gone.
+- **New library item** opens the Items-library picker ("Add from the Items library"). Its new footer links to **Create a new library item** in a new tab, which needs the same permission as creating a quotation. `ItemPicker` gained an optional `footer`.
+- **Add in one click** is always shown. Before an import it reads "Import the customer's CSV or Excel file and its items show up here." with **Import from file**.
+- **One line** (`CustomLineFields`), laid out top to bottom:
+    - a number badge, the name ("Item name: anything, e.g. Glass bottle 500 ml, ball pen, laser machine") and a bin icon;
+    - one row of Qty, Unit (suggestions, "nos"), Unit price (currency), Disc. % and Amount ("—" until priced);
+    - **› Details** (Description and GST %, opened by itself on an error), a **GST n%** chip, and the line's picture, group and tools.
+- **Typing a name suggests** saved items (`/items/search`) and catalog products (`/products/search`). Both searches are department-scoped on the server. Picking an item turns the line into an Items line with its specs and sub-products. Picking a product turns it into a catalog line. Quantity and group are kept.
+- **An empty line always waits at the end.** It is drawn after the lines, not kept in the form, so it never reaches autosave, validation or the preview. Typing into it adds a real line, and focus stays in the field. It is hidden when the last line is already empty or the quotation has 50 lines.
+- A new quotation now starts with one empty typed line instead of the first catalog product. The "no active catalog items" note is gone.
+- **Browser check (database copy):** header, toolbar and the empty Add in one click row match the screenshot. Typing "Glass bottle 500 ml" brought up line 2 with focus kept. Price 120 gave Amount $120.00. "Laser" suggested 3 library items and 3 catalog products, and picking a product made a catalog line. Details opened. The bin removed a line. New library item opened the picker with the create link. No JS errors. Types, lint and build are clean.
+
+### Step 22: Live preview beside the Items card. **Done 2026-12-10.**
+
+Asked by the user: keep the preview next to the items, so each line added or removed can be checked straight away.
+
+- On wide screens (`xl`, at least 1280 px) the right column follows the page (`sticky`, top 80 px). It is at most one screen tall and scrolls by itself.
+- **Live preview** is now first in the column, above Customer requirement, Summary and actions, and Activity.
+- Narrower screens are unchanged.
+- **Browser check (1600×900, database copy):** scrolled to the lines, the column held at 80 px with the preview in view. Typing "Glass bottle 500 ml" at 120 and "Ball pen" at 15 showed both rows and the $135.00 total in the preview. No JS errors. Types, lint and build are clean.
+
+### Step 23: Submit for approval to several people. **Done 2026-12-10.**
+
+Asked by the user: send for approval to more than one person. The user chose "several approvers + any email".
+
+- **Approvers:** the dialog lists the department's approvers as tick boxes, with the last one chosen ticked. You may tick up to 10. Each gets the approval request, and **any of them can approve, reject or return it**. Approval was already open to every approver in the department, so no schema change was needed. The first one ticked is stored as `approver_id`, the main approver who shows "for you" on the dashboard.
+- **Also send a copy to:** you may add up to 10 email addresses, each a chip removable with ×. An address typed but not added is still sent. A copy has the new kind `approval_copy`, labelled "Approval request (copy)". It carries the message and the optional PDF, plus the note "… asked {approvers} to approve this quotation. This copy is for your information." It has **no review link**. An approver's own address is not copied again.
+- **Gate:** copies leave the approver list, so they need the same right as Send to customer: `QUOTATIONS_UPDATE` with `QUOTATION_EMAIL`. Without it the field is hidden (`approval.can_copy`) and copies are refused.
+- **Server:** `approver_ids[]` and `cc[]` are new. The old `approver_id` still works. Every id must be one of the offered approvers; otherwise the error is on `approver_id`. The audit records `approver_ids` and `copies`. The toast names everyone, e.g. "Sent to A and B for approval. A copy went to 1 other address."
+- **Tests:** 1 new. It covers no copies without the feature, a non-approver in the list, an empty list, a bad address, more than 10 copies, two approvers plus a copy with the approver's own address dropped, a copy with no link, and the second approver approving.
+- **Browser check (database copy):** the dialog showed Rahul ticked; "bad" was refused; manager@ was added as a chip and owner@ was left typed. Sending made quotation 46 Pending approval with emails to rahul@ (request) and to manager@ and owner@ (copies, PDF). No JS errors.
+
+### Step 24: Typed customer saved only with the quotation; bigger live preview. **Done 2026-12-10.**
+
+Asked by the user: do not save the customer details on their own, just put them on the quotation; and make the side preview larger and easier to read. For the customer the user chose "save only with quotation".
+
+- **Typed customer:** typing a new customer no longer saves anything. Gone: the save when you leave the fields, the "Use this customer" button and the `/customers/json` call from the form. The values sit in the form as `new_customer`, show in the preview under "Prepared for", and count for auto-save readiness: a name plus a 7–15 digit phone.
+- **Server (`prepareDraft`, used by store, update and both auto-saves):** when no `customer_id` is picked and `new_customer` has something typed, the typed fields are validated first (errors as `new_customer.*`) and need `CUSTOMERS_CREATE`; without it the error is on `customer_id`. The customer is saved **only after** the payload and the lines pass, so a failed save leaves no stray customer. A saved customer with the same phone digits is used instead (D11). Otherwise a customer is created and audited as `customer.created` with `from: quotation`. A picked customer always wins, and all-blank typed fields give the usual `customer_id` error.
+- **Auto-save answer:** `customer: {matched, data}`. The form then picks that customer, shows the compact card and clears the typed fields; on a match it shows a toast saying the saved customer is used.
+- **Preview:** the columns are now 1.35 : 1 (was 1.65 : 1). On wide screens the preview box is the screen height minus 15 rem, with sideways overflow hidden.
+- **Tests:** 1 new. It covers nothing typed, a bad phone, a bad line saving nothing, creation on first save with the snapshot and audit, a phone match on a later Save draft, a picked customer winning, and no customer permission.
+- **Browser check (database copy):** after typing Meera Pillai / phone / company and leaving the fields, nothing was saved and the preview showed the name and company. The first auto-save created one customer and switched to the Saved customer card. A second run with the same phone matched it (toast), and the customer count stayed at 1. The preview box measured 477×660 with no horizontal scroll. No JS errors.
+
+### Step 25: Edit on the page from the live preview; approval email to any address. **Done 2026-12-10.**
+
+Asked by the user: from the live preview, edit anything on the quotation and save; and in Submit for approval, a text field to email anyone.
+
+- **Edit on the page:** the Live preview card always shows **Edit on the page** (blue), on Create and on Edit.
+    - It saves the draft first, as Download PDF does. If the customer or a complete line is missing, a toast asks for them.
+    - Then it opens the existing Edit manually editor (`/quotations/{id}?hand=1`, E4). In it any outlined text can be typed over (bold, italic, underline, + Row and − Row), and **Save hand edits** saves.
+    - "Back to the form" (`dropHandEdits`) still removes the hand edits.
+- **Approval email to anyone:** this reverses Step 23's gate, at the user's request. **Also send to (any email address)** now always shows, and copies no longer need `QUOTATION_EMAIL`. `can_copy` is always true. Copies still carry no review link, and only the ticked approvers can approve.
+- **Tests:** the multi-approver test was updated (copies allowed without the feature).
+- **Browser check (database copy):** clicking with nothing filled showed the "add the customer and one complete line" toast. After typing a customer and a line, Edit on the page saved the draft and opened the editor with 21 editable spots. "Steel tank 500 L" became "Steel tank 500 L (food grade)", and Save gave "Hand edits saved". No JS errors.
+
+### Step 26: "To" is a text field for any email address. **Done 2026-12-10.**
+
+Asked by the user: in Submit for approval, To should be a text field so the request can go to anyone.
+
+- **Dialog:** **To** is one chip box.
+    - Type any address and press Enter, comma or space (or leave the box) to add it. Backspace removes the last chip. A typed address not yet added is still sent.
+    - Department approvers are one-click chips under the box (**Approvers:**). A picked approver shows as a blue chip with a shield.
+    - Typing an approver's own email picks them as an approver.
+    - Send needs at least one person.
+- **Server (`submit`):** `approver_id` is no longer required.
+    - Typed addresses that belong to an offered approver become approvers, with the review link. The others get the `approval_copy` email.
+    - Sending only to typed addresses is allowed: the quotation is Pending approval with `approver_id` null, and any department approver can act on it. This is refused when the department has no approver at all.
+    - Nobody at all gives "Add at least one person to send it to."
+    - The toast reads "Sent for approval to A and b@x.com."
+- **Tests:** 1 new: nobody is refused; a typed address only gives Pending with no approver and one copy; return works; an approver typed by email becomes the approver.
+- **Browser check (database copy, quotation 49):** typed buyer@client.example and rahul@sltl.com. The first became an email chip, and the second became the Rahul approver chip. Sending gave "Sent for approval to Rahul and buyer@client.example." No JS errors.
+
+### Step 27: A typed customer stays on the quotation; Save customer; refresh keeps the form; Clear form. **Done 2026-12-10.**
+
+Asked by the user: do not put a typed customer into Customers when the quotation saves. Saving to Customers needs a **Save customer** button; the quotation carries the details itself. Also: a refresh must not lose the form, and a **Clear form** button is needed. Auto-save is unchanged.
+
+- **Migration `2026_12_10_152051_make_customer_optional_on_quotations`:** `quotations.customer_id` is nullable. The foreign key to customers is kept. Before it ran, the database was backed up to `storage/backups/database.before-nullable-customer-20261210-205049.sqlite`; the scratch copy was checked first (FKs and rows intact).
+- **Server (`prepareDraft`):** a typed customer (`new_customer`, no `customer_id`) fills only the quotation's `customer_*` snapshot, with `customer_id` null. No Customers row is made and no customer permission is needed.
+    - A picked customer links as before.
+    - `saveTypedCustomer` and the auto-save `customer` answer were removed, along with Step 24's create-on-save.
+    - `draftAttributes()` takes the customer columns (`linkedCustomer()` / `typedSnapshot()`).
+    - A lead is not made from a pasted message when the quotation has no saved customer, because leads need one.
+    - The Reports CSV email falls back to the snapshot.
+- **Form:** the typed fields show for everyone and stay on screen after auto-save. **Save customer** shows only with `CUSTOMERS_CREATE`, and is enabled once there is a name and a 7–15 digit phone. It posts to `/customers/json` (with D11 phone match), then picks the saved customer. The Edit page refills the typed fields from the snapshot when the quotation has no linked customer.
+- **Refresh keeps the form (Create and Edit):** the form, currency, picked customer and auto-saved draft id are written to this tab's `sessionStorage` (`quoteflow.quotation-form.{user}.{id|new}`) 300 ms after each change. They are put back on load (toast "Your unsaved changes were put back."), but only for the same URL query. Leaving the page in the app (unmount), a successful Save draft / Submit / Generate link, and Clear form remove it. The browser still asks "Leave site?" on refresh when there are unsaved changes.
+- **Clear form (Create page, red, beside Change layout):** it asks first, and mentions that an auto-saved draft stays in Manage Quotations. Then it removes the stored copy and reloads an empty form.
+- **Tests:** the typed-customer test was rewritten. It covers no customer created on auto-save or Save draft; the snapshot kept, `customer_id` null; Edit, show and PDF working; a picked customer linking; typing needing no customer right while customers/json is 403 without it.
+- **Browser check (database copy):** "Quote Only Two" + phone + line auto-saved as quotation 52 with `customer_id` null, no customer was made, and the typed fields stayed. Save customer saved it ("… was saved to Customers.") and switched to the Saved customer card. Next, the name and a half-typed line were entered and the page refreshed: both came back with the toast. Clear form asked, then emptied the form, and a refresh stayed empty. No JS errors.
+
+### Step 28: Add item inside a group; import dialog: header row, sheet, Skip customer, clearer wording. **Done 2026-12-10.**
+
+Asked by the user:
+- Each group should be able to take items directly (e.g. group "Laptop" → LOQ with qty, unit, price).
+- In the import dialog: explain "Cover"; let them choose where the column names are; explain the "customer requirement" option; and add a Skip for a new customer from the file.
+
+**Groups**
+- Each group card has **Add item** and **Saved item**.
+- **Add item** adds a typed line already in that group, right after the group's last line, and puts the cursor on its name. An empty line in that group is reused instead. If the group has no lines yet, a spare empty ungrouped line is moved into it.
+- **Saved item** opens the Items library picker; the picked item goes into that group.
+- An untouched empty line (one added to a group and left empty) is left out of every save, auto-save and the "ready to auto-save" check, as long as other lines exist (`savedLines()`).
+
+**Import: which row has the column names**
+- The checkbox is now a **Column names are in** select: "No row", or "Row N: first cells…" for each of the opening 10 non-empty rows. Rows above the chosen row (a title or a note) are not read as items.
+- On the server this is `header_row` (0–10), and the reply adds `header_row` and `header_choices`. The old `header` boolean still works.
+- When nothing is chosen, the first of the opening 10 rows that reads as column names is used. Before this change only row 1 was checked.
+- The CSV/TSV separator is now read from the opening 10 lines, not only line 1, so a title line no longer breaks tab-separated rows.
+
+**Import: which sheet opens first**
+- An Excel file now opens on the first visible sheet whose opening rows read as item column names (`itemsSheet()`), so a "Cover" or notes sheet is skipped. Otherwise it opens on the first visible sheet as before.
+- The select is labelled **Sheet**, with a line explaining that a workbook has several sheets (tabs).
+
+**Import: customer in the file**
+- A **Use on this quotation / Skip** choice replaces the checkbox.
+- A new (unsaved) customer from the file now fills the typed customer fields, as in Step 27. It is not saved to Customers until Save customer. Before, it opened the new-customer dialog.
+- A saved match is picked as before.
+
+**Import: wording**
+- "Keep the file as the customer requirement, to tick it off on the right" now reads "Also show these rows as a checklist (Customer requirement, beside the form)", with a note that it adds no lines.
+
+**Tests and checks**
+- New test: cover sheet skipped; title row above the column names; header row chosen by hand (none, row 1, out of range → 422).
+- Browser check (database copy):
+    - Group: a "Laptop" group's Add item made line 2 in Laptop with the cursor on it; the preview printed the Laptop heading, LOQ 15 and the Laptop subtotal.
+    - Import: a workbook with Cover + Items sheets opened on Items, with "Row 2: Item · Qty · Unit · Unit price". The new customer showed Use/Skip, and Skip showed "The customer on the form is left as it is."
+    - No JS errors.
+
+### Step 29: No "cannot be saved yet" question when leaving Create Quotation. **Done 2026-12-10.**
+
+The user reported that leaving Create Quotation always asked "This quotation cannot be saved yet… Leave and lose these changes?", even with nothing real on the form.
+
+**What changed**
+- **Only real content counts (`hasContent()`):** the leave guard and the browser's leave warning act only when the form has a non-empty line, a customer (picked or any typed field), a title, a requirement or a charge. Default dates and terms, or a field typed into and then emptied, no longer count.
+- **An unfinished new quotation is kept, not asked about:**
+    - Leaving a new quotation that cannot be saved yet (no customer or no complete line) leaves without a question. The form is stored in this tab (`storeNowRef`), and the copy is not removed on leaving (`keepOnLeaveRef`).
+    - Opening Create Quotation again puts it back, with the toast "Your unfinished quotation was put back. Clear form starts a new one."
+    - **Clear form** throws it away.
+- **Unchanged:**
+    - A form that can be saved is still auto-saved before leaving, and its stored copy is then removed.
+    - The Edit page still asks before dropping changes that cannot be saved.
+
+**Browser check (database copy)**
+- Typing into a line then emptying it, then clicking Dashboard: left with no question.
+- With a customer name and a half line: left with no question; Create Quotation brought both back.
+- Clear form, then Dashboard, then Create: empty.
+- No JS errors. Lint and types are clean.
+
+### Step 30: New item starts blank or from your own categories; Add category. **Done 2026-12-10.**
+
+Asked by the user: the New item start screen should offer only **Start blank** and an **Add category** option, so people add the kinds of item they actually sell.
+
+**Start screen (`items/edit.tsx`, new item only)**
+- The cards are now **Start blank**, **Add category**, then the department's own categories (its spec templates).
+- Each category card lists its first spec rows, or "No spec rows yet".
+- The four built-in kinds (General product, Bottle, Laptop, Service) are no longer shown there. The `kinds` prop is still used by the editor's template menu.
+
+**Add category**
+- A dialog with:
+    - a **Category name**, e.g. Laptop;
+    - optional **Spec rows**, one per line or comma separated, up to 150.
+- **Save and start the item** posts to the existing `spec-templates.store` with the name used as both template name and category. Same rights as creating items (QUOTATIONS_CREATE + MANUAL_QUOTATION_CREATION), same 422 rules.
+- On success it opens the item editor with that category and those spec rows. The category is kept for next time; it also appears under Items → Spec templates and in the category list.
+- A duplicate name shows "You already have a category with this name. Pick it on this page."
+
+**Checks**
+- Browser check (database copy):
+    - The start screen showed Start blank, Add category, Accessory, Laser cutting machine and Laser welding machine.
+    - "Gaming laptop" with "Processor, RAM / Graphics card" opened the editor with category Gaming laptop and Technical specs 0/3.
+    - "gaming LAPTOP" again showed the duplicate message.
+    - No JS errors.
+- Item and template tests pass. No server change.
+
+### Step 31: Delete all drafts on Manage Quotations. **Done 2026-12-10.**
+
+Asked by the user: delete all quotations at once. Only drafts can be deleted (quotation invariant 4), so this is **Delete all drafts**.
+
+**Server**
+- `POST /sales-executive/quotations/delete-drafts` → `ManageQuotationsController::destroyDrafts` (`quotations.drafts.destroy`, throttle 10/min).
+- Needs QUOTATIONS_UPDATE, the same right as deleting one draft, and works in the executive's own department only.
+- It deletes every **draft** matching the list's search, owner (Created by me), issue dates and status (Draft or Expired only; any other status matches nothing).
+- `expected` must equal the current count, otherwise 422 "The list changed…", so nothing unseen is deleted.
+- Rows are deleted one by one in a transaction (same as a single delete). One audit row, `quotation.drafts_deleted`, records the count and up to 200 numbers.
+- The page redirects back to the list with the same filters and the toast "N draft quotations deleted."
+- The list's filters moved into `matching()`, shared by the list and the delete. The page gets `drafts.deletable`, `drafts.others` (drafts made by colleagues) and `abilities.deleteDrafts`.
+
+**Page**
+- A red **Delete all drafts (N)** button sits beside Reset when there is something to delete.
+- It opens a confirm dialog. The dialog says it cannot be undone, gives how many were made by others (with a hint to pick "Created by me" first), and says that pending, approved, sent, accepted and rejected quotations are kept.
+
+**Checks**
+- Test: own and colleague drafts are counted; a Sent filter gives 0; a wrong or missing count gives 422; a search deletes only the match; pending and sent quotations and another department's draft stay; the audit row is written.
+- Browser check (database copy): 44 drafts were deleted at once; All went 49 → 5; Pending Approval 3 stayed; the button went away. No JS errors.
+- After step 31: 377 tests, 375 passed, 2 skipped, 4755 assertions.
 
 ### Phase 4 plan: Create Quotation (core, decision D-D)
 
@@ -1310,23 +1585,27 @@ Each step is its own migration, tests and browser check.
 - **After step 13 (Customers):** 358 tests, 356 passed, 2 skipped, 4335 assertions.
 - **After steps 14–15 (Reports, From details):** 360 tests, 358 passed, 2 skipped, 4421 assertions.
 - **After step 16 (final verification):** 361 tests, 359 passed, 2 skipped, 4452 assertions.
+- **After step 17 (Excel import, built-in reader):** 371 tests, 369 passed, 2 skipped, 4596 assertions.
+- **After step 20 (import dialog like the prototype):** 372 tests, 370 passed, 2 skipped, 4610 assertions.
+- **After step 23 (several approvers, copies):** 373 tests, 371 passed, 2 skipped, 4651 assertions.
+- **After step 24 (typed customer with the quotation):** 374 tests, 372 passed, 2 skipped, 4685 assertions.
+- **After step 25 (edit on the page, approval email to anyone):** 374 tests, 372 passed, 2 skipped, 4675 assertions.
+- **After step 26 (To as a text field):** 375 tests, 373 passed, 2 skipped, 4687 assertions.
+- **After step 27 (typed customer stays on the quotation):** 375 tests, 373 passed, 2 skipped, 4691 assertions.
+- **After step 28 (group Add item, import header row):** 376 tests, 374 passed, 2 skipped, 4717 assertions.
 
 ---
 
 ## Current progress and continuation instructions
 
-- **Completed phases:** 1, 2 and 3.
-- **Active phase:** 4, Create Quotation (core). Phase 8 runs alongside phases 4–7.
-- **Last completed task:** step 16 (final verification against every prototype page), verified. Every build order item except 7 is done. Item 7 (Excel import) is skipped for now: PhpSpreadsheet could not be installed (see Known bugs or blockers).
+- **Completed phases:** all, 1–10.
+- **Last completed task:** step 17 (Excel import with the built-in reader), verified. Every build order item (1–13) is done.
 - **Task in progress:** none.
-- **Pending tasks:**
-    - The build order under "Decisions (answered 2026-12-10)", from item 6 (Items library)
-    - Phase 5 remainder: quotation history on the detail page, the approver list, archive (optional)
-    - Phases 9–10
+- **Pending tasks:** none. Left out by decision: E3 Word templates (D-J) and an archive for quotations (not in the prototype; drafts can be deleted).
 - **Known bugs or blockers:**
     - No SMTP yet: emails are written to the log (`MAIL_MAILER=log`) and need a queue worker (`QUEUE_CONNECTION=database`).
-    - PhpSpreadsheet is approved (2026-12-10) but not installed. `composer require phpoffice/phpspreadsheet` fails on this machine inside Composer 2.9.5 while it fetches security advisories ("Undefined array key \"url\"" in CurlDownloader). Installing with `--no-security-blocking` was refused by the session's safety check, so it waits for the user. Word stays unsupported (PHPWord was not approved).
+    - PhpSpreadsheet is approved (2026-12-10) but not installed: `composer require phpoffice/phpspreadsheet` fails inside Composer 2.9.5's advisory fetch ("Undefined array key \"url\"" in CurlDownloader). **No longer needed:** Excel import uses the built-in `XlsxReader` (step 17). Old `.xls` and `.ods` files are refused with a "save as .xlsx" message. Word stays unsupported (PHPWord was not approved).
     - The app runs in UTC, so the default issue date can be a day behind India time before 05:30. **Decided 2026-12-10: keep UTC.**
     - CSV exports put `'` before values starting with `= + - @`, phone numbers included. **Decided 2026-12-10: keep it** (formula-injection safety).
     - In a browser set to dark mode, form labels and older dialogs turn faint on white cards (the theme's colour tokens; not caused by this work).
-- **Exact next task:** **Item 7, Excel import**, once PhpSpreadsheet is installed. That covers lines (E5), items (P7.7) and the customer from the import file. Nothing else is left from the prototype.
+- **Exact next task:** none. Everything in the prototype is built, except E3 Word templates (left out by decision D-J).

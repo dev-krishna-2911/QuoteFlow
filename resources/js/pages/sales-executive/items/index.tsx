@@ -5,6 +5,7 @@ import {
     Boxes,
     Copy,
     FilePlus2,
+    FileSpreadsheet,
     Pencil,
     Plus,
     Search,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { SalesEmptyState } from '@/components/sales-executive/empty-state';
+import { ItemImportDialog } from '@/components/sales-executive/item-import-dialog';
 import { ItemSubTabs } from '@/components/sales-executive/item-tabs';
 import { SalesManageTabs } from '@/components/sales-executive/manage-tabs';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
@@ -94,12 +96,13 @@ export default function ItemsIndex({
     types: Record<string, string>;
     filters: Filters;
     specFilters: string[];
-    abilities: { manage: boolean; quote: boolean };
+    abilities: { manage: boolean; import: boolean; quote: boolean };
 }) {
     const [search, setSearch] = useState(filters.search);
     const [confirm, setConfirm] = useState<ItemRow[] | null>(null);
     const [deleted, setDeleted] = useState<number[]>([]);
     const [busy, setBusy] = useState(false);
+    const [importing, setImporting] = useState(false);
 
     useEffect(() => {
         const stop = router.on('flash', (event) => {
@@ -185,6 +188,16 @@ export default function ItemsIndex({
                                             : 'Delete all'}
                                     </Button>
                                 )}
+                                {abilities.import && (
+                                    <Button
+                                        variant="outline"
+                                        className="border-slate-300"
+                                        onClick={() => setImporting(true)}
+                                    >
+                                        <FileSpreadsheet className="size-4" />
+                                        Import from Excel
+                                    </Button>
+                                )}
                                 <Button
                                     asChild
                                     className="bg-blue-600 hover:bg-blue-700"
@@ -198,6 +211,13 @@ export default function ItemsIndex({
                         )
                     }
                 />
+
+                {abilities.import && (
+                    <ItemImportDialog
+                        open={importing}
+                        onOpenChange={setImporting}
+                    />
+                )}
 
                 <SalesManageTabs />
                 <ItemSubTabs itemCount={total} templateCount={templatesCount} />

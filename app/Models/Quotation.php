@@ -19,7 +19,7 @@ use Illuminate\Support\Carbon;
  *
  * @property int $id
  * @property int $department_id
- * @property int $customer_id
+ * @property int|null $customer_id
  * @property string|null $customer_name
  * @property string|null $customer_company
  * @property string|null $customer_contact_person

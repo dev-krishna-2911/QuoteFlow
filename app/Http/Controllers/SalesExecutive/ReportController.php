@@ -170,7 +170,7 @@ class ReportController extends Controller
                     number_format((float) $quotation->total, 2, '.', ''),
                     $quotation->currency ?: 'USD',
                     $quotation->updated_at?->toDateTimeString(),
-                    $quotation->customer?->email,
+                    $quotation->customer_email ?? $quotation->customer?->email,
                     $quotation->issue_date->toDateString(),
                     $quotation->valid_until?->toDateString(),
                     (string) $quotation->revision,

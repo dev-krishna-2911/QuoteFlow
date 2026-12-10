@@ -1,5 +1,6 @@
 import { Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
     Dialog,
     DialogContent,
@@ -38,6 +39,7 @@ export function ItemPicker({
     excludeId,
     withProducts,
     onPick,
+    footer,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -46,6 +48,8 @@ export function ItemPicker({
     excludeId: number | null;
     withProducts: boolean;
     onPick: (hit: ItemSearchHit) => void | Promise<void>;
+    /** Shown under the results, e.g. a way to make a new item. */
+    footer?: ReactNode;
 }) {
     const [query, setQuery] = useState('');
     const [hits, setHits] = useState<ItemSearchHit[]>([]);
@@ -207,6 +211,7 @@ export function ItemPicker({
                         </ul>
                     )}
                 </div>
+                {footer}
             </DialogContent>
         </Dialog>
     );

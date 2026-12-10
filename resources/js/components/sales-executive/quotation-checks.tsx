@@ -12,24 +12,28 @@ const LEVELS: {
     level: QuotationCheck['level'];
     title: string;
     tone: string;
+    box: string;
     Icon: typeof XCircle;
 }[] = [
     {
         level: 'block',
-        title: 'Must fix before saving',
+        title: 'Fix before submitting or sending:',
         tone: 'text-red-700',
+        box: 'border-red-200 bg-red-50',
         Icon: XCircle,
     },
     {
         level: 'send',
-        title: 'Needed to send',
+        title: 'Needed before sending:',
         tone: 'text-blue-800',
+        box: 'border-blue-200 bg-blue-50',
         Icon: Send,
     },
     {
         level: 'warn',
-        title: 'Heads-up (never blocks)',
+        title: 'Heads-up (not blocking):',
         tone: 'text-amber-800',
+        box: 'border-amber-200 bg-amber-50',
         Icon: AlertTriangle,
     },
 ];
@@ -47,8 +51,9 @@ export function QuotationChecks({
 }) {
     return (
         <section
+            id="quotation-checks"
             aria-labelledby="quotation-checks-title"
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+            className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
         >
             <h2
                 id="quotation-checks-title"
@@ -63,7 +68,7 @@ export function QuotationChecks({
                 </p>
             ) : (
                 <div className="mt-2 space-y-3">
-                    {LEVELS.map(({ level, title, tone, Icon }) => {
+                    {LEVELS.map(({ level, title, tone, box, Icon }) => {
                         const list = checks.filter(
                             (check) => check.level === level,
                         );
@@ -73,10 +78,14 @@ export function QuotationChecks({
                         }
 
                         return (
-                            <div key={level}>
+                            <div
+                                key={level}
+                                className={`rounded-xl border px-3 py-2.5 ${box}`}
+                            >
                                 <p
-                                    className={`text-xs font-semibold tracking-wide uppercase ${tone}`}
+                                    className={`flex items-center gap-1.5 text-sm font-semibold ${tone}`}
                                 >
+                                    <Icon className="size-4" />
                                     {title}
                                 </p>
                                 <ul className="mt-1 space-y-1">
@@ -89,9 +98,11 @@ export function QuotationChecks({
                                                     check.target &&
                                                     onJump(check.target)
                                                 }
-                                                className={`flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left text-sm ${tone} enabled:hover:bg-slate-50`}
+                                                className={`flex w-full items-start gap-2 rounded-md px-1.5 py-0.5 text-left text-sm ${tone} enabled:hover:underline`}
                                             >
-                                                <Icon className="mt-0.5 size-4 shrink-0" />
+                                                <span aria-hidden="true">
+                                                    •
+                                                </span>
                                                 <span>{check.text}</span>
                                             </button>
                                         </li>

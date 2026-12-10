@@ -1,9 +1,9 @@
 import { Head, Link } from '@inertiajs/react';
 import { ArrowLeft } from 'lucide-react';
-import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import {
     ApprovalBanners,
     type ApprovalInfo,
+    type QuotationEmailRow,
 } from '@/components/sales-executive/quotation-approval';
 import {
     formLinesFromSaved,
@@ -63,7 +63,21 @@ export default function EditQuotation({
         delivery_terms: string | null;
         warranty_terms: string | null;
         assigned_to: number | null;
-        customer: { id: number | null };
+        customer: { id: number | null } & Partial<
+            Record<
+                | 'name'
+                | 'company'
+                | 'email'
+                | 'phone'
+                | 'billing_address'
+                | 'tax_number'
+                | 'city'
+                | 'state'
+                | 'country'
+                | 'postal_code',
+                string | null
+            >
+        >;
         items: (QuotationItem & {
             image_id?: number | null;
             image_url?: string | null;
@@ -86,6 +100,13 @@ export default function EditQuotation({
         revision?: number;
         approval?: ApprovalInfo;
         additional_charges: QuotationCharge[];
+        emails?: QuotationEmailRow[];
+        history?: {
+            id: number;
+            text: string;
+            by: string | null;
+            at: string | null;
+        }[];
     };
     department: { id: number; name: string; code: string | null };
     company: {
@@ -115,34 +136,38 @@ export default function EditQuotation({
         <>
             <Head title={`Edit ${quotation.number}`} />
             <div className="flex flex-col gap-6">
-                <SalesPageHeading
-                    title={`Edit ${quotation.number}${quotation.revision ? ` · Rev ${quotation.revision}` : ''}`}
-                    description={`${department.name} - draft quotations only`}
-                    actions={
-                        <Button
-                            asChild
-                            variant="outline"
-                            className="h-10 border-slate-300"
-                        >
-                            <Link
-                                href={`/sales-executive/quotations/${quotation.id}`}
-                            >
-                                <ArrowLeft className="size-4" />
-                                Back to quotation
-                            </Link>
-                        </Button>
-                    }
-                />
-                {quotation.approval && (
-                    <ApprovalBanners
-                        status={quotation.status}
-                        approval={quotation.approval}
-                        ownApprovalBlocked={false}
-                        reviewing={false}
-                    />
-                )}
                 <QuotationForm
                     mode="edit"
+                    heading={{
+                        title: `Edit ${quotation.number}${quotation.revision ? ` · Rev ${quotation.revision}` : ''}`,
+                        description: `${department.name} - draft quotations only`,
+                        actions: (
+                            <Button
+                                asChild
+                                variant="outline"
+                                className="h-10 border-slate-300"
+                            >
+                                <Link
+                                    href={`/sales-executive/quotations/${quotation.id}`}
+                                >
+                                    <ArrowLeft className="size-4" />
+                                    Back to quotation
+                                </Link>
+                            </Button>
+                        ),
+                        below: quotation.approval ? (
+                            <ApprovalBanners
+                                status={quotation.status}
+                                approval={quotation.approval}
+                                ownApprovalBlocked={false}
+                                reviewing={false}
+                            />
+                        ) : null,
+                    }}
+                    activity={{
+                        emails: quotation.emails ?? [],
+                        history: quotation.history ?? [],
+                    }}
                     quotationId={quotation.id}
                     quotationNumber={quotation.number}
                     company={{
@@ -169,6 +194,26 @@ export default function EditQuotation({
                     initial={{
                         title: quotation.title ?? '',
                         customer_id: quotation.customer.id ?? '',
+                        // Typed only on this quotation (not in Customers).
+                        new_customer:
+                            quotation.customer.id === null
+                                ? {
+                                      name: quotation.customer.name ?? '',
+                                      phone: quotation.customer.phone ?? '',
+                                      company: quotation.customer.company ?? '',
+                                      email: quotation.customer.email ?? '',
+                                      billing_address:
+                                          quotation.customer.billing_address ??
+                                          '',
+                                      tax_number:
+                                          quotation.customer.tax_number ?? '',
+                                      city: quotation.customer.city ?? '',
+                                      state: quotation.customer.state ?? '',
+                                      country: quotation.customer.country ?? '',
+                                      postal_code:
+                                          quotation.customer.postal_code ?? '',
+                                  }
+                                : undefined,
                         assigned_to: quotation.assigned_to ?? '',
                         currency: quotation.currency ?? 'USD',
                         issue_date: quotation.issue_date ?? '',

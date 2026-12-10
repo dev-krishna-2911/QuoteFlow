@@ -30,11 +30,13 @@ use App\Models\SpecField;
 use App\Models\SpecTemplate;
 use App\Models\User;
 use App\Support\Feature;
+use App\Support\XlsxReader;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia;
+use Tests\Support\XlsxFixture;
 
 function seDepartment(string $name = 'Industrial', string $status = Department::STATUS_ACTIVE): Department
 {
@@ -2110,6 +2112,64 @@ test('auto-save creates one draft then updates it with server-computed money', f
         ->and(AuditLog::query()->where('action', 'quotation.updated')->count())->toBe(0);
 });
 
+test('a customer typed on the form stays on the quotation and is never added to customers by a save', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $payload = fn (array $customer, array $items = []) => [
+        'customer_id' => '',
+        'new_customer' => $customer,
+        'issue_date' => now()->toDateString(),
+        'items' => $items === [] ? [seCustomLine()] : $items,
+    ];
+    $typed = ['name' => 'Ravi Kumar', 'phone' => '+91 98765 11111', 'company' => 'Ravi Traders', 'email' => 'ravi@example.com', 'city' => 'Pune', 'state' => ''];
+
+    // Nothing typed: the usual customer error. A bad phone or a bad line: nothing is saved.
+    $this->actingAs($executive)->postJson(route('sales-executive.quotations.autosave.store'), $payload(['name' => '', 'phone' => ' ']))
+        ->assertUnprocessable()->assertJsonValidationErrors(['customer_id']);
+    $this->actingAs($executive)->postJson(route('sales-executive.quotations.autosave.store'), $payload(['name' => 'Ravi', 'phone' => '12']))
+        ->assertUnprocessable()->assertJsonValidationErrors(['new_customer.phone']);
+    $this->actingAs($executive)->postJson(route('sales-executive.quotations.autosave.store'), $payload($typed, [seCustomLine(['name' => ''])]))
+        ->assertUnprocessable()->assertJsonValidationErrors(['items.0.name']);
+    expect(Quotation::query()->count())->toBe(0);
+
+    // Auto-save and Save draft keep the details on the quotation only.
+    $this->actingAs($executive)->postJson(route('sales-executive.quotations.autosave.store'), $payload($typed))->assertCreated();
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), $payload($typed))->assertSessionHasNoErrors();
+    expect(Customer::query()->count())->toBe(0)
+        ->and(Quotation::query()->count())->toBe(2);
+    $quotation = Quotation::query()->oldest('id')->first();
+    expect($quotation?->customer_id)->toBeNull()
+        ->and($quotation?->customer_name)->toBe('Ravi Kumar')
+        ->and($quotation?->customer_company)->toBe('Ravi Traders')
+        ->and($quotation?->customer_city)->toBe('Pune')
+        ->and($quotation?->customer_state)->toBeNull();
+
+    // The Edit page gets the details back; the show page and PDF print them.
+    $this->actingAs($executive)->get(route('sales-executive.quotations.edit', $quotation))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('quotation.customer.id', null)->where('quotation.customer.name', 'Ravi Kumar'));
+    $this->actingAs($executive)->get(route('sales-executive.quotations.show', $quotation))->assertOk();
+    $this->actingAs($executive)->get(route('sales-executive.quotations.pdf', $quotation))->assertOk();
+
+    // A picked customer links the quotation and replaces the typed details.
+    $other = seCustomer($department, 'Picked Ltd');
+    $this->actingAs($executive)->putJson(route('sales-executive.quotations.autosave.update', $quotation), [
+        ...$payload(['name' => 'Ignored', 'phone' => '1112223334']),
+        'customer_id' => $other->id,
+    ])->assertOk();
+    expect($quotation->refresh()->customer_id)->toBe($other->id)
+        ->and($quotation->customer_name)->toBe('Picked Ltd');
+
+    // Typing needs no right to add customers; Save customer (customers/json) does.
+    $create = Permission::query()->where('slug', SalesExecutivePermissions::CUSTOMERS_CREATE)->sole();
+    Role::query()->where('slug', Role::SALES_EXECUTIVE)->sole()->permissions()->detach($create->id);
+    $this->actingAs($executive)->postJson(route('sales-executive.quotations.autosave.store'), $payload(['name' => 'New Co', 'phone' => '5550001111']))
+        ->assertCreated();
+    $this->actingAs($executive)->postJson(route('sales-executive.customers.store.json'), ['name' => 'New Co', 'phone' => '5550001111'])
+        ->assertForbidden();
+    expect(Customer::query()->where('name', 'New Co')->exists())->toBeFalse();
+});
+
 test('auto-save answers validation errors as json and saves nothing', function () {
     $department = seDepartment();
     $executive = seExecutive($department);
@@ -2241,7 +2301,7 @@ test('line import reads a csv file into catalog, new, attention and skipped rows
         ->assertOk()
         ->assertJsonPath('has_header', true)
         ->assertJsonPath('source', 'enquiry.csv')
-        ->assertJsonPath('counts', ['catalog' => 1, 'new' => 2, 'attention' => 2, 'skipped' => 1]);
+        ->assertJsonPath('counts', ['catalog' => 1, 'item' => 0, 'new' => 2, 'attention' => 2, 'skipped' => 1]);
 
     $rows = collect($response->json('rows'));
     $catalog = $rows->firstWhere('status', 'catalog');
@@ -2325,10 +2385,15 @@ test('line import needs the csv import feature and refuses excel files and empty
         ->get(route('sales-executive.quotations.create'))
         ->assertInertia(fn (AssertableInertia $page) => $page->where('abilities.importLines', true));
 
+    // A file named .xlsx that is not a workbook, and an old .xls, are refused plainly.
     $this->actingAs($executive)
         ->postJson($url, ['file' => UploadedFile::fake()->create('items.xlsx', 10)])
         ->assertUnprocessable()
-        ->assertJsonValidationErrors(['file' => 'Excel files cannot be read yet']);
+        ->assertJsonValidationErrors(['file' => 'not an Excel .xlsx workbook']);
+    $this->actingAs($executive)
+        ->postJson($url, ['file' => UploadedFile::fake()->create('items.xls', 10)])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['file' => 'Old Excel .xls']);
     $this->actingAs($executive)->postJson($url, [])
         ->assertUnprocessable()->assertJsonValidationErrors(['text']);
     $this->actingAs($executive)->postJson($url, ['text' => "\n\n , ,\n"])
@@ -3096,6 +3161,82 @@ test('edit on pending or approved unlocks to draft and edit on sent creates a re
     $other = seDepartment('Other');
     $foreign = seQuotation($other, seCustomer($other, 'Foreign'), Quotation::STATUS_SENT, 10);
     $this->actingAs($executive)->post(route('sales-executive.quotations.revise', $foreign))->assertNotFound();
+});
+
+test('submit for approval goes to several approvers and copies to other addresses', function () {
+    Mail::fake();
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $first = seExecutive($department, Role::DEPARTMENT_ADMIN);
+    $second = seExecutive($department, Role::DEPARTMENT_ADMIN);
+    $colleague = seExecutive($department); // cannot approve
+    $quotation = seQuotation($department, seCustomer($department), Quotation::STATUS_DRAFT, 10);
+    $quotation->forceFill(['created_by' => $executive->id])->save();
+    $submit = fn (array $data) => $this->actingAs($executive)->post(route('sales-executive.quotations.submit', $quotation), $data);
+
+    // Any email address may be typed, with or without the Quotation Email feature.
+    $this->actingAs($executive)->get(route('sales-executive.quotations.show', $quotation))
+        ->assertInertia(fn (AssertableInertia $page) => $page->has('approval.approvers', 2)->where('approval.can_copy', true));
+
+    // Someone who cannot approve, an empty list or a bad address: refused.
+    $submit(['approver_ids' => [$first->id, $colleague->id]])->assertSessionHasErrors('approver_id');
+    $submit(['approver_ids' => []])->assertSessionHasErrors('approver_id');
+    $submit(['approver_ids' => [$first->id], 'cc' => ['not-an-email']])->assertSessionHasErrors('cc.0');
+    $submit(['approver_ids' => [$first->id], 'cc' => array_map(fn ($i) => "c{$i}@example.com", range(1, 11))])->assertSessionHasErrors('cc');
+    expect($quotation->refresh()->status)->toBe(Quotation::STATUS_DRAFT)
+        ->and(QuotationEmail::query()->count())->toBe(0);
+
+    $submit([
+        'approver_ids' => [$second->id, $first->id],
+        'cc' => ['boss@example.com', strtoupper($first->email)],
+        'message' => 'Please check.',
+    ])->assertSessionHasNoErrors();
+
+    $quotation->refresh();
+    expect($quotation->status)->toBe(Quotation::STATUS_PENDING_APPROVAL)
+        ->and($quotation->approver_id)->toBe($second->id);
+    $requests = QuotationEmail::query()->where('kind', QuotationEmail::KIND_APPROVAL_REQUEST)->pluck('to_email')->all();
+    expect($requests)->toEqualCanonicalizing([$first->email, $second->email]);
+    // The approver's own address is not copied twice.
+    $copy = QuotationEmail::query()->where('kind', QuotationEmail::KIND_APPROVAL_COPY)->sole();
+    expect($copy->to_email)->toBe('boss@example.com')
+        ->and($copy->attachment)->toBe(QuotationEmail::ATTACH_PDF)
+        ->and($copy->message)->toContain('This copy is for your information.')
+        ->and($copy->message)->toContain('Please check.');
+    Mail::assertSent(QuotationMail::class, fn (QuotationMail $mail) => $mail->hasTo('boss@example.com') && $mail->actionUrl === null);
+
+    // Either approver can approve.
+    $this->actingAs($first)->post(route('sales-executive.quotations.approve', $quotation))->assertSessionHasNoErrors();
+    expect($quotation->refresh()->status)->toBe(Quotation::STATUS_APPROVED);
+});
+
+test('submit for approval can go to typed addresses only, and an approver typed by email becomes an approver', function () {
+    Mail::fake();
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $approver = seExecutive($department, Role::DEPARTMENT_ADMIN);
+    $quotation = seQuotation($department, seCustomer($department), Quotation::STATUS_DRAFT, 10);
+    $quotation->forceFill(['created_by' => $executive->id])->save();
+    $submit = fn (array $data) => $this->actingAs($executive)->post(route('sales-executive.quotations.submit', $quotation), $data);
+
+    // Nobody at all: refused.
+    $submit(['approver_ids' => [], 'cc' => []])->assertSessionHasErrors('approver_id');
+
+    // Only a typed address: sent for approval; any department approver can approve.
+    $submit(['cc' => ['outside@example.com']])->assertSessionHasNoErrors();
+    $quotation->refresh();
+    expect($quotation->status)->toBe(Quotation::STATUS_PENDING_APPROVAL)
+        ->and($quotation->approver_id)->toBeNull()
+        ->and(QuotationEmail::query()->where('kind', QuotationEmail::KIND_APPROVAL_COPY)->sole()->to_email)->toBe('outside@example.com')
+        ->and(QuotationEmail::query()->where('kind', QuotationEmail::KIND_APPROVAL_REQUEST)->count())->toBe(0);
+    $this->actingAs($approver)->post(route('sales-executive.quotations.return', $quotation), ['comment' => 'Again please.']);
+    expect($quotation->refresh()->status)->toBe(Quotation::STATUS_DRAFT);
+
+    // The approver's address typed in To makes them the approver, with the review link.
+    $submit(['cc' => [strtoupper($approver->email)]])->assertSessionHasNoErrors();
+    expect($quotation->refresh()->approver_id)->toBe($approver->id)
+        ->and(QuotationEmail::query()->where('kind', QuotationEmail::KIND_APPROVAL_REQUEST)->sole()->to_email)->toBe($approver->email)
+        ->and(QuotationEmail::query()->where('kind', QuotationEmail::KIND_APPROVAL_COPY)->count())->toBe(1);
 });
 
 test('the dashboard lists quotations waiting for an approver and nothing for a salesman', function () {
@@ -4632,4 +4773,401 @@ test('dashboard rows carry the title rev and lead chips from the snapshot and th
 
     $this->actingAs($executive)->get(route('sales-executive.profile'))
         ->assertInertia(fn (AssertableInertia $page) => $page->where('abilities.quotationProfile', true));
+});
+
+test('line import reads an excel sheet with saved items, pictures, the sheet choice and the customer from the file', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    seEnable($department, Feature::CSV_IMPORT);
+    $product = seProduct($department, 'Chiller', 500, 18);
+    $item = Item::create(['department_id' => $department->id, 'name' => 'Fiber laser 3 kW', 'code' => 'FL-3', 'price' => 900000, 'tax_rate' => 18, 'fixed_price' => true, 'max_discount_percent' => 5]);
+    $saved = Customer::create(['department_id' => $department->id, 'name' => 'Ravi', 'company' => 'Apex Works', 'phone' => '+91 98765 43210']);
+    $other = seDepartment('Other');
+    Customer::create(['department_id' => $other->id, 'name' => 'Foreign', 'phone' => '+91 90000 00000']);
+    Item::create(['department_id' => $other->id, 'name' => 'Foreign item', 'code' => 'FX-1', 'price' => 5]);
+
+    $red = XlsxFixture::png(220, 20, 20);
+    $blue = XlsxFixture::png(20, 20, 220);
+    $path = XlsxFixture::make([
+        'Notes' => [['Read me']],
+        'Enquiry' => [
+            ['Item', 'Model', 'Qty', 'Unit', 'Rate', 'Disc %', 'GST %', 'Customer', 'Company', 'Phone', 'Photo'],
+            ['Chiller', 'CHILLER', 2, 'nos', 450, 0, 18, 'Ravi K', 'Apex Works', '98765 43210', null],
+            ['Some laser', 'FL-3', '1 nos', null, '9 L', 12, null, null, null, null, null],
+            ['Foreign item', 'FX-1', 1, null, 10, null, null, null, null, null, null],
+            ['Steel bottle 1 L', null, 4, 'pcs', '1,250', 0, 18, null, null, null, 'bottle.png'],
+            ['=cmd|calc', null, 1, null, 10, null, null, null, null, null, null],
+            ['Grand total', null, null, null, '9,00,000', null, null, null, null, null, null],
+        ],
+    ], ['hidden' => ['Notes'], 'floating' => [1 => [5 => $red]], 'inCell' => [1 => ['K2' => $blue]]]);
+
+    $file = new UploadedFile($path, 'enquiry.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+    $url = route('sales-executive.quotations.import-lines');
+
+    $response = $this->actingAs($executive)->postJson($url, ['file' => $file])
+        ->assertOk()
+        ->assertJsonPath('source', 'enquiry.xlsx')
+        // The hidden first sheet is skipped; both sheets are offered.
+        ->assertJsonPath('sheet', 1)
+        ->assertJsonPath('sheets.0.hidden', true)
+        ->assertJsonPath('counts', ['catalog' => 1, 'item' => 1, 'new' => 3, 'attention' => 0, 'skipped' => 1])
+        ->assertJsonPath('customer.phone', '98765 43210')
+        ->assertJsonPath('customer.saved.id', $saved->id);
+
+    $rows = collect($response->json('rows'))->keyBy('row');
+
+    expect($rows[2]['status'])->toBe('catalog')
+        ->and($rows[2]['line']['product_id'])->toBe($product->id)
+        ->and($rows[2]['line']['unit_price'])->toEqual(500)
+        ->and($rows[2]['picture'])->toBe('data:image/png;base64,'.base64_encode($blue));
+
+    // A saved item by its code: its own price and its fixed-price discount limit.
+    expect($rows[3]['status'])->toBe('item')
+        ->and($rows[3]['line']['item_id'])->toBe($item->id)
+        ->and($rows[3]['line']['discount_percent'])->toEqual(5)
+        ->and($rows[3]['reason'])->toContain('Discount limited to 5%');
+
+    // Another department's item is never matched.
+    expect($rows[4]['status'])->toBe('new');
+
+    expect($rows[5]['line']['unit_price'])->toEqual(1250)
+        ->and($rows[5]['picture_name'])->toBe('bottle.png')
+        ->and($rows[5]['picture'])->toBe('data:image/png;base64,'.base64_encode($red));
+
+    // A formula-looking cell is only a name; nothing was run.
+    expect($rows[6]['line']['name'])->toBe('=cmd|calc')
+        ->and($rows[7]['status'])->toBe('skipped');
+
+    // The other sheet can be chosen.
+    $this->actingAs($executive)->postJson($url, ['file' => new UploadedFile($path, 'enquiry.xlsx', null, null, true), 'sheet' => 0])
+        ->assertOk()->assertJsonPath('sheet', 0);
+
+    // Too large, and a sheet that is not there.
+    $this->actingAs($executive)->postJson($url, ['file' => UploadedFile::fake()->create('big.xlsx', 11 * 1024)])
+        ->assertUnprocessable()->assertJsonValidationErrors(['file' => 'at most 10 MB']);
+    $this->actingAs($executive)->postJson($url, ['file' => new UploadedFile($path, 'enquiry.xlsx', null, null, true), 'sheet' => 7])
+        ->assertUnprocessable()->assertJsonValidationErrors(['file' => 'not in this file']);
+
+    // The other department's executive matches none of this department's customers or items.
+    $outsider = seExecutive($other);
+    seEnable($other, Feature::CSV_IMPORT);
+    $this->actingAs($outsider)->postJson($url, ['file' => new UploadedFile($path, 'enquiry.xlsx', null, null, true)])
+        ->assertOk()
+        ->assertJsonPath('customer.saved', null)
+        ->assertJsonPath('counts.item', 1);
+
+    @unlink($path);
+});
+
+function seItemImportFile(): UploadedFile
+{
+    $path = XlsxFixture::make([
+        'Items' => [
+            ['Item name', 'Model / code', 'Item type', 'Unit', 'Price', 'GST %', 'Fixed price'],
+            ['Fiber laser 3 kW', 'FLC-3015', 'Product', 'nos', 1850000, 18, 'No'],
+            ['Water chiller', 'CH-3000', 'Accessory', 'nos', 99000, 18, null],
+            ['Torch', 'ACC-1', 'Accessory', 'nos', 500, 18, null],
+            ['Loop A', 'LOOP-A', null, null, 10, null, null],
+            ['Loop B', 'LOOP-B', null, null, 10, null, null],
+            ['Self', 'SELF-1', null, null, 10, null, null],
+            ['Locked', 'FIX-1', null, null, 10, null, 'Yes'],
+            ['Bad price', 'BAD-1', null, null, 'abc', null, null],
+        ],
+        'Specs' => [
+            ['Item code', 'Section', 'Parameter', 'Value', 'Unit'],
+            ['FLC-3015', 'Laser source', 'Laser power', '3', 'kW'],
+            ['NOPE-9', 'Machine', 'Area', '1', 'm'],
+        ],
+        'Sub-products' => [
+            ['Main code', 'Sub code or name', 'Role', 'Qty', 'Price'],
+            ['FLC-3015', 'CH-3000', 'Included', 1, null],
+            ['FLC-3015', 'ACC-1', 'Included', 2, null],
+            ['FLC-3015', 'Fume extractor', 'Optional', 1, null],
+            ['FLC-3015', 'Manual set', 'Included', 1, null],
+            ['LOOP-A', 'LOOP-B', 'Included', 1, null],
+            ['LOOP-B', 'LOOP-A', 'Included', 1, null],
+            ['SELF-1', 'SELF-1', 'Included', 1, null],
+            ['MISSING-1', 'ACC-1', 'Included', 1, null],
+        ],
+    ]);
+
+    return new UploadedFile($path, 'items.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+}
+
+test('items import previews without saving, then imports with specs, sub-products and update as a new version', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    seEnable($department, Feature::CSV_IMPORT);
+    $extractor = seProduct($department, 'Fume extractor', 65000, 18);
+    $picture = QuotationImage::create(['department_id' => $department->id, 'path' => 'quotation-images/a.png', 'width' => 1, 'height' => 1, 'size' => 3]);
+    $chiller = Item::create(['department_id' => $department->id, 'name' => 'Water chiller', 'code' => 'CH-3000', 'price' => 95000, 'tax_rate' => 18, 'keywords' => 'cooling', 'image_id' => $picture->id]);
+    $other = seDepartment('Other');
+    Item::create(['department_id' => $other->id, 'name' => 'Torch', 'code' => 'ACC-1', 'price' => 1]);
+
+    $preview = route('sales-executive.items.import.preview');
+
+    $response = $this->actingAs($executive)->postJson($preview, ['file' => seItemImportFile(), 'mode' => 'skip'])
+        ->assertOk()
+        ->assertJsonPath('counts', ['new' => 2, 'update' => 0, 'skip' => 1, 'error' => 5])
+        ->assertJsonPath('sheets.specs', 'Specs');
+    expect($response->json('problems'))->toBe([
+        'Specs row 3: no item "NOPE-9" in the Items sheet.',
+        'Sub-products row 9: no main item "MISSING-1" in the Items sheet.',
+    ]);
+    $rows = collect($response->json('rows'))->keyBy('code');
+    expect($rows['FLC-3015']['specs'])->toBe(1)
+        ->and($rows['FLC-3015']['subs'])->toBe(4)
+        ->and($rows['LOOP-A']['reasons'][0])->toContain('contain each other')
+        ->and($rows['SELF-1']['reasons'])->toBe(['An item cannot be inside itself'])
+        ->and($rows['FIX-1']['reasons'][0])->toContain('Only an approver')
+        ->and($rows['BAD-1']['reasons'])->toBe(['The price "abc" is not a number']);
+
+    // The preview saved nothing.
+    expect(Item::query()->where('department_id', $department->id)->count())->toBe(1);
+
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import'), ['file' => seItemImportFile(), 'mode' => 'update'])
+        ->assertOk()
+        ->assertJsonPath('created', 2)
+        ->assertJsonPath('updated', 1)
+        ->assertJsonPath('errors', 5);
+
+    $laser = Item::query()->where('department_id', $department->id)->where('code', 'FLC-3015')->with(['specRows', 'subProducts'])->firstOrFail();
+    $torch = Item::query()->where('department_id', $department->id)->where('code', 'ACC-1')->firstOrFail();
+    expect($laser->version)->toBe(1)
+        ->and($laser->specRows->pluck('name')->all())->toBe(['Laser power'])
+        ->and($laser->subProducts->map(fn ($sub) => [$sub->child_item_id, $sub->product_id, $sub->role])->all())->toBe([
+            [$chiller->id, null, 'included'],
+            [$torch->id, null, 'included'],
+            [null, $extractor->id, 'optional'],
+            [null, null, 'included'],
+        ])
+        ->and($laser->subProducts[3]->name)->toBe('Manual set')
+        ->and($laser->subProducts[1]->quantity)->toBe(2);
+
+    // Update: a new version from the file; what the file does not mention is kept.
+    $chiller->refresh();
+    expect($chiller->version)->toBe(2)
+        ->and((float) $chiller->price)->toEqual(99000)
+        ->and($chiller->item_type)->toBe('accessory')
+        ->and($chiller->keywords)->toBe('cooling')
+        ->and($chiller->image_id)->toBe($picture->id);
+
+    // Rows with problems were not saved; the other department is untouched.
+    expect(Item::query()->where('department_id', $department->id)->whereIn('code', ['LOOP-A', 'LOOP-B', 'SELF-1', 'FIX-1', 'BAD-1'])->exists())->toBeFalse()
+        ->and(Item::query()->where('department_id', $other->id)->count())->toBe(1);
+    expect(AuditLog::query()->where('action', 'item.imported')->where('department_id', $department->id)->exists())->toBeTrue();
+
+    // Importing the same file again with skip changes nothing.
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import'), ['file' => seItemImportFile(), 'mode' => 'skip'])
+        ->assertOk()
+        ->assertJsonPath('created', 0)
+        ->assertJsonPath('updated', 0)
+        ->assertJsonPath('skipped', 3);
+    expect($chiller->fresh()?->version)->toBe(2);
+});
+
+test('an approver can import a fixed-price item', function () {
+    $department = seDepartment();
+    seEnable($department, Feature::CSV_IMPORT);
+    $admin = seExecutive($department);
+    $approverRole = Role::create(['slug' => 'quotation-approver', 'name' => 'Quotation approver']);
+    $approverRole->permissions()->attach(Permission::query()->where('slug', 'department_admin.quotations.approve')->value('id'));
+    $admin->forceFill(['role_id' => $approverRole->id])->save();
+
+    $rows = collect($this->actingAs($admin)->postJson(route('sales-executive.items.import.preview'), ['file' => seItemImportFile(), 'mode' => 'skip'])
+        ->assertOk()->json('rows'))->keyBy('code');
+    expect($rows['FIX-1']['status'])->toBe('new')
+        ->and($rows['FIX-1']['reasons'])->toBe([]);
+});
+
+test('items import is feature gated, needs the right to add items and reads a csv as the items sheet', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $preview = route('sales-executive.items.import.preview');
+
+    // Without the department's import feature.
+    $this->actingAs($executive)->postJson($preview, ['file' => seItemImportFile(), 'mode' => 'skip'])->assertForbidden();
+    $this->actingAs($executive)->get(route('sales-executive.items.import.sample'))->assertForbidden();
+    $this->actingAs($executive)->get(route('sales-executive.items.index'))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('abilities.import', false));
+
+    seEnable($department, Feature::CSV_IMPORT);
+    $this->actingAs($executive)->get(route('sales-executive.items.index'))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('abilities.import', true));
+
+    // An employee override that turns importing off wins.
+    EmployeeFeaturePermission::create(['user_id' => $executive->id, 'department_id' => $department->id, 'feature_key' => Feature::CSV_IMPORT, 'enabled' => false]);
+    $this->actingAs($executive)->postJson($preview, ['file' => seItemImportFile(), 'mode' => 'skip'])->assertForbidden();
+    EmployeeFeaturePermission::query()->delete();
+
+    // A CSV is the Items sheet only.
+    $csv = UploadedFile::fake()->createWithContent('items.csv', "Item name,Model,Price\nTorch,ACC-1,500\nNozzle,,abc\n");
+    $this->actingAs($executive)->postJson($preview, ['file' => $csv, 'mode' => 'skip'])
+        ->assertOk()
+        ->assertJsonPath('counts', ['new' => 1, 'update' => 0, 'skip' => 0, 'error' => 1])
+        ->assertJsonPath('sheets.specs', null);
+
+    // Bad input is refused plainly.
+    $this->actingAs($executive)->postJson($preview, ['file' => UploadedFile::fake()->createWithContent('old.xls', "\xD0\xCF\x11\xE0"), 'mode' => 'skip'])
+        ->assertUnprocessable()->assertJsonValidationErrors('file');
+    $this->actingAs($executive)->postJson($preview, ['file' => $csv, 'mode' => 'replace'])
+        ->assertUnprocessable()->assertJsonValidationErrors('mode');
+    $this->actingAs($executive)->postJson($preview, ['file' => UploadedFile::fake()->createWithContent('fake.xlsx', 'not a zip'), 'mode' => 'skip'])
+        ->assertUnprocessable()->assertJsonValidationErrors('file');
+});
+
+test('the sample files download as excel files the importers can read', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    seEnable($department, Feature::CSV_IMPORT);
+
+    foreach ([
+        'sales-executive.items.import.sample' => ['Items', 'Specs', 'Sub-products'],
+        'sales-executive.quotations.import-lines.sample' => ['Lines'],
+    ] as $route => $sheets) {
+        $response = $this->actingAs($executive)->get(route($route))->assertOk()
+            ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        $path = tempnam(sys_get_temp_dir(), 'smp');
+        file_put_contents($path, $response->getContent());
+        $reader = XlsxReader::open($path);
+        expect(array_column($reader->sheets(), 'name'))->toBe($sheets)
+            ->and(count($reader->rows(0, 10, 30)))->toBe(3);
+        @unlink($path);
+    }
+
+    // The item sample imports cleanly.
+    $path = tempnam(sys_get_temp_dir(), 'smp').'.xlsx';
+    file_put_contents($path, $this->actingAs($executive)->get(route('sales-executive.items.import.sample'))->getContent());
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import.preview'), ['file' => new UploadedFile($path, 'sample.xlsx', null, null, true), 'mode' => 'skip'])
+        ->assertOk()
+        ->assertJsonPath('counts', ['new' => 2, 'update' => 0, 'skip' => 0, 'error' => 0])
+        ->assertJsonPath('problems', []);
+});
+
+test('line import can be told whether the first row holds the column names and shows an example per column', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    seEnable($department, Feature::CSV_IMPORT);
+    $url = route('sales-executive.quotations.import-lines');
+    $text = "Item\tQty\tRate\nSteel bottle 1 L\t4\t250\nCap\t10\t2\n";
+
+    // Guessed: a heading row, with the first filled value as the example.
+    $this->actingAs($executive)->postJson($url, ['text' => $text])
+        ->assertOk()
+        ->assertJsonPath('has_header', true)
+        ->assertJsonPath('columns.0.heading', 'Item')
+        ->assertJsonPath('columns.0.example', 'Steel bottle 1 L')
+        ->assertJsonPath('columns.2.example', '250')
+        ->assertJsonCount(2, 'rows');
+
+    // Told it has no heading row: the first row is read as a line too.
+    $response = $this->actingAs($executive)->postJson($url, ['text' => $text, 'header' => false])
+        ->assertOk()
+        ->assertJsonPath('has_header', false)
+        ->assertJsonPath('columns.0.heading', null)
+        ->assertJsonPath('columns.0.example', 'Item');
+    expect(collect($response->json('rows'))->pluck('row')->all())->toBe([1, 2, 3]);
+
+    $this->actingAs($executive)->postJson($url, ['text' => $text, 'header' => 'maybe'])
+        ->assertUnprocessable()->assertJsonValidationErrors('header');
+});
+
+test('line import finds the column names below a title, skips a cover sheet and lets the header row be chosen', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    seEnable($department, Feature::CSV_IMPORT);
+    $url = route('sales-executive.quotations.import-lines');
+
+    // A cover sheet first: the sheet with item columns is opened instead,
+    // and the title row above the column names is not read as an item.
+    $path = XlsxFixture::make([
+        'Cover' => [['Enquiry from Sunrise Retail Pvt Ltd'], ['Prices are our last quote.']],
+        'Items' => [
+            ['Quotation request'],
+            ['Item', 'Qty', 'Unit price'],
+            ['Glass bottle 500 ml', 1000, 12],
+            ['Ball pen, blue', 500, 8],
+        ],
+    ]);
+    $file = new UploadedFile($path, 'request.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+
+    $response = $this->actingAs($executive)->postJson($url, ['file' => $file])
+        ->assertOk()
+        ->assertJsonPath('sheet', 1)
+        ->assertJsonPath('has_header', true)
+        ->assertJsonPath('header_row', 2)
+        ->assertJsonPath('header_choices.0.preview', 'Quotation request')
+        ->assertJsonPath('header_choices.1.row', 2)
+        ->assertJsonPath('header_choices.1.preview', 'Item · Qty · Unit price')
+        ->assertJsonPath('columns.0.heading', 'Item')
+        ->assertJsonPath('columns.1.field', 'quantity');
+    expect(collect($response->json('rows'))->pluck('label')->all())->toBe(['Glass bottle 500 ml', 'Ball pen, blue']);
+
+    // The cover sheet can still be opened by hand; it has no column names.
+    $this->actingAs($executive)->postJson($url, ['file' => $file, 'sheet' => 0])
+        ->assertOk()
+        ->assertJsonPath('sheet', 0)
+        ->assertJsonPath('header_row', 0);
+
+    // Chosen by hand: row 1 as the column names, or none at all.
+    $text = "Price list 2026\nItem\tQty\tRate\nCap\t10\t2\n";
+    $this->actingAs($executive)->postJson($url, ['text' => $text])
+        ->assertOk()->assertJsonPath('header_row', 2)->assertJsonCount(1, 'rows');
+    $this->actingAs($executive)->postJson($url, ['text' => $text, 'header_row' => 0])
+        ->assertOk()->assertJsonPath('has_header', false)->assertJsonCount(3, 'rows');
+    $this->actingAs($executive)->postJson($url, ['text' => $text, 'header_row' => 1])
+        ->assertOk()->assertJsonPath('header_row', 1)->assertJsonPath('columns.0.heading', 'Price list 2026')->assertJsonCount(2, 'rows');
+    $this->actingAs($executive)->postJson($url, ['text' => $text, 'header_row' => 11])
+        ->assertUnprocessable()->assertJsonValidationErrors('header_row');
+});
+
+test('delete all drafts removes only this department\'s drafts matching the list, after the count is confirmed', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $colleague = seExecutive($department);
+    $customer = seCustomer($department);
+
+    $mine = seQuotation($department, $customer);
+    $mine->forceFill(['created_by' => $executive->id, 'title' => 'Pump order'])->save();
+    $theirs = seQuotation($department, $customer);
+    $theirs->forceFill(['created_by' => $colleague->id])->save();
+    $pending = seQuotation($department, $customer, Quotation::STATUS_PENDING_APPROVAL);
+    $sent = seQuotation($department, $customer, Quotation::STATUS_SENT);
+    $other = seDepartment('Other');
+    $foreign = seQuotation($other, seCustomer($other));
+
+    $this->actingAs($executive)->get(route('sales-executive.quotations.index'))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->where('drafts.deletable', 2)
+            ->where('drafts.others', 1)
+            ->where('abilities.deleteDrafts', true));
+
+    // A status other than Draft or Expired leaves nothing to delete.
+    $this->actingAs($executive)->get(route('sales-executive.quotations.index', ['status' => 'sent']))
+        ->assertInertia(fn ($page) => $page->where('drafts.deletable', 0));
+
+    $url = route('sales-executive.quotations.drafts.destroy');
+
+    // The count shown must still match.
+    $this->actingAs($executive)->post($url, ['expected' => 5])->assertSessionHasErrors('expected');
+    $this->actingAs($executive)->post($url, [])->assertSessionHasErrors('expected');
+    expect(Quotation::query()->count())->toBe(5);
+
+    // Filtered by search: only the matching draft goes.
+    $this->actingAs($executive)->post($url, ['expected' => 1, 'search' => 'Pump'])
+        ->assertRedirect(route('sales-executive.quotations.index', ['search' => 'Pump']));
+    expect(Quotation::find($mine->id))->toBeNull()
+        ->and(Quotation::find($theirs->id))->not->toBeNull();
+
+    $this->actingAs($executive)->post($url, ['expected' => 1])->assertRedirect();
+    expect(Quotation::find($theirs->id))->toBeNull()
+        ->and(Quotation::find($pending->id))->not->toBeNull()
+        ->and(Quotation::find($sent->id))->not->toBeNull()
+        ->and(Quotation::find($foreign->id))->not->toBeNull();
+
+    $this->assertDatabaseHas('audit_logs', ['action' => 'quotation.drafts_deleted', 'department_id' => $department->id]);
+
+    // Nothing left to delete.
+    $this->actingAs($executive)->post($url, ['expected' => 1])->assertSessionHasErrors('expected');
 });

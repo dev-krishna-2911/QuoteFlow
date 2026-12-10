@@ -5,6 +5,7 @@ use App\Http\Controllers\SalesExecutive\DashboardController;
 use App\Http\Controllers\SalesExecutive\FollowUpController;
 use App\Http\Controllers\SalesExecutive\IntegrationController;
 use App\Http\Controllers\SalesExecutive\ItemController;
+use App\Http\Controllers\SalesExecutive\ItemImportController;
 use App\Http\Controllers\SalesExecutive\ItemSettingsController;
 use App\Http\Controllers\SalesExecutive\LeadController;
 use App\Http\Controllers\SalesExecutive\ManageQuotationsController;
@@ -46,6 +47,9 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
 
         // Quotations: static segments before the model binding.
         Route::get('quotations', ManageQuotationsController::class)->name('quotations.index');
+        Route::post('quotations/delete-drafts', [ManageQuotationsController::class, 'destroyDrafts'])
+            ->middleware('throttle:10,1')
+            ->name('quotations.drafts.destroy');
         Route::get('quotations/create', [QuotationController::class, 'create'])->name('quotations.create');
         Route::post('quotations', [QuotationController::class, 'store'])->name('quotations.store');
         // Auto-save (JSON): first save creates the draft, later saves update it. Drafts only.
@@ -77,6 +81,9 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
         Route::post('quotations/import-lines', QuotationLineImportController::class)
             ->middleware(['feature_enabled:CSV_IMPORT', 'feature_enabled:MANUAL_QUOTATION_CREATION', 'throttle:30,1'])
             ->name('quotations.import-lines');
+        Route::get('quotations/import-lines/sample', [ItemImportController::class, 'lineSample'])
+            ->middleware(['feature_enabled:CSV_IMPORT', 'feature_enabled:MANUAL_QUOTATION_CREATION', 'throttle:30,1'])
+            ->name('quotations.import-lines.sample');
         Route::get('quotations/{quotation}', [QuotationController::class, 'show'])->name('quotations.show');
         Route::get('quotations/{quotation}/edit', [QuotationController::class, 'edit'])->name('quotations.edit');
         Route::put('quotations/{quotation}', [QuotationController::class, 'update'])->name('quotations.update');
@@ -146,6 +153,12 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
                 ->name('items.from-line');
             Route::post('items/delete', [ItemController::class, 'destroy'])->name('items.destroy');
             Route::post('items/undo-delete', [ItemController::class, 'undoDelete'])->name('items.undo-delete');
+            // Import items from Excel or CSV (P7.7): preview, import, sample file.
+            Route::middleware(['feature_enabled:CSV_IMPORT', 'throttle:20,1'])->group(function (): void {
+                Route::get('items/import/sample', [ItemImportController::class, 'sample'])->name('items.import.sample');
+                Route::post('items/import/preview', [ItemImportController::class, 'preview'])->name('items.import.preview');
+                Route::post('items/import', [ItemImportController::class, 'store'])->name('items.import');
+            });
             Route::get('items/{item}/edit', [ItemController::class, 'edit'])->name('items.edit');
             Route::put('items/{item}', [ItemController::class, 'update'])->name('items.update');
             Route::post('items/{item}/archive', [ItemController::class, 'archive'])->name('items.archive');

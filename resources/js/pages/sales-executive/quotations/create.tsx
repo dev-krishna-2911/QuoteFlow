@@ -10,7 +10,6 @@ import {
     type QuotationStartLead,
 } from '@/components/sales-executive/quotation-form';
 import type { QuotationLayoutDesign } from '@/lib/quotation-layout';
-import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import {
     lineFromItem,
     type LibraryItem,
@@ -76,12 +75,13 @@ export default function CreateQuotation({
         <>
             <Head title="Create New Quotation" />
             <div className="flex flex-col gap-6">
-                <SalesPageHeading
-                    title="Create New Quotation"
-                    description={`${department.name}${department.code ? ` (${department.code})` : ''} - prices, discounts and tax are validated on the server`}
-                />
                 <QuotationForm
                     mode="create"
+                    heading={{
+                        title: 'Create New Quotation',
+                        description:
+                            'Three steps: customer, items, terms. Keep the customer’s requirement on the right in view and tick it off as you go.',
+                    }}
                     company={{
                         ...company,
                         department: `${department.name}${department.code ? ` (${department.code})` : ''}`,
@@ -110,7 +110,8 @@ export default function CreateQuotation({
                     }
                     initial={{
                         title: '',
-                        customer_id: customers[0]?.id ?? '',
+                        // Starts empty, as in the prototype: pick or type the customer.
+                        customer_id: '',
                         assigned_to: defaults.assigned_to,
                         currency: defaults.currency,
                         issue_date: defaults.issue_date,
@@ -121,20 +122,12 @@ export default function CreateQuotation({
                         payment_terms: defaults.payment_terms ?? '',
                         delivery_terms: defaults.delivery_terms ?? '',
                         warranty_terms: defaults.warranty_terms ?? '',
-                        // "Use" on the Items list starts with that item. No
-                        // catalog yet: start with a custom line instead of an
-                        // empty picker.
+                        // "Use" on the Items list starts with that item;
+                        // otherwise one empty line to type into (P3.6).
                         items: [
                             startItem
                                 ? lineFromItem(startItem)
-                                : products.length > 0
-                                  ? {
-                                        line_type: 'catalog',
-                                        product_id: products[0].id,
-                                        quantity: 1,
-                                        discount_percent: 0,
-                                    }
-                                  : emptyCustomItem(),
+                                : emptyCustomItem(),
                         ],
                         additional_charges: [],
                     }}

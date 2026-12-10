@@ -142,7 +142,9 @@ class QuotationController extends Controller
         }
 
         $lead = $plan['link'];
-        if (! $lead instanceof Lead && $plan['source'] !== null && $quotation->requirement_text !== null) {
+        // A lead needs a saved customer; a customer typed only on the
+        // quotation is not one, so no lead is made for it.
+        if (! $lead instanceof Lead && $plan['source'] !== null && $quotation->requirement_text !== null && $quotation->customer_id !== null) {
             $lead = Lead::create([
                 'department_id' => $quotation->department_id,
                 'customer_id' => $quotation->customer_id,
@@ -678,6 +680,12 @@ class QuotationController extends Controller
             : to_route('sales-executive.quotations.show', $quotation);
     }
 
+    /** Approvers one submission can go to. */
+    private const MAX_APPROVERS = 10;
+
+    /** Other addresses that get a copy of an approval request. */
+    private const MAX_APPROVAL_COPIES = 10;
+
     /**
      * Draft → Pending Approval, sent to an approver chosen from the department
      * (never the creator or the submitter, D13).
@@ -690,38 +698,104 @@ class QuotationController extends Controller
         $user = $this->context->user($request);
 
         $validated = $request->validate([
-            'approver_id' => ['required', 'integer'],
+            // One approver (approver_id) or several (approver_ids); any of
+            // them may approve. The first is the main approver.
+            'approver_id' => ['nullable', 'integer'],
+            'approver_ids' => ['sometimes', 'array', 'max:'.self::MAX_APPROVERS],
+            'approver_ids.*' => ['integer', 'distinct'],
+            // Copies for information to any address; they cannot approve.
+            'cc' => ['sometimes', 'array', 'max:'.self::MAX_APPROVAL_COPIES],
+            'cc.*' => ['string', 'email:rfc', 'max:255', 'distinct:ignore_case'],
             'message' => ['nullable', 'string', 'max:'.QuotationEmail::MAX_MESSAGE],
             'attach_pdf' => ['sometimes', 'boolean'],
         ], [
-            'approver_id.required' => 'Choose who should approve this quotation.',
+            'approver_ids.max' => 'Choose at most '.self::MAX_APPROVERS.' approvers.',
+            'cc.max' => 'Add at most '.self::MAX_APPROVAL_COPIES.' other email addresses.',
+            'cc.*.email' => 'Enter a valid email address.',
+            'cc.*.distinct' => 'This email address is listed twice.',
         ]);
 
-        $approver = null;
+        $wanted = array_map('intval', $validated['approver_ids'] ?? array_filter([$validated['approver_id'] ?? null]));
+
+        $offered = [];
         foreach ($this->approvers->for($department, $quotation, $user) as $candidate) {
-            if ($candidate->id === (int) $validated['approver_id']) {
-                $approver = $candidate;
-            }
+            $offered[$candidate->id] = $candidate;
         }
 
-        if (! $approver instanceof User) {
+        // An address typed in To that belongs to an approver makes them an approver.
+        $offeredByEmail = [];
+        foreach ($offered as $candidate) {
+            $offeredByEmail[mb_strtolower($candidate->email)] = $candidate->id;
+        }
+        foreach ($validated['cc'] ?? [] as $address) {
+            $id = $offeredByEmail[mb_strtolower(trim($address))] ?? null;
+            if ($id !== null && ! in_array($id, $wanted, true)) {
+                $wanted[] = $id;
+            }
+        }
+        $wanted = array_slice($wanted, 0, self::MAX_APPROVERS);
+
+        $approvers = [];
+        foreach ($wanted as $id) {
+            if (! isset($offered[$id])) {
+                throw ValidationException::withMessages([
+                    'approver_id' => 'Choose approvers from your department. Nobody can approve their own quotation.',
+                ]);
+            }
+            $approvers[] = $offered[$id];
+        }
+
+        if ($approvers === [] && ($validated['cc'] ?? []) === []) {
+            throw ValidationException::withMessages(['approver_id' => 'Add at least one person to send it to.']);
+        }
+
+        // Typed addresses only: someone must still be able to approve it.
+        if ($approvers === [] && $offered === []) {
             throw ValidationException::withMessages([
-                'approver_id' => 'Choose an approver from your department. Nobody can approve their own quotation.',
+                'approver_id' => 'Nobody else in your department can approve quotations yet. Ask your Department Admin to give someone the approval permission.',
             ]);
         }
 
-        $message = trim((string) ($validated['message'] ?? ''));
-        $this->workflow->submit($quotation, $user, $approver, $message === '' ? null : $message);
-        $this->mailer->approvalRequest($quotation, $approver, $user, $message === '' ? null : $message, $request->boolean('attach_pdf', true));
+        // Copies may go to any address (decided by the user, 2026-12-10); they
+        // carry no review link and cannot approve.
+        $copies = [];
+        $approverEmails = array_map(fn (User $approver): string => mb_strtolower($approver->email), $approvers);
+        foreach ($validated['cc'] ?? [] as $address) {
+            $address = trim($address);
+            if (! in_array(mb_strtolower($address), $approverEmails, true)) {
+                $copies[] = $address;
+            }
+        }
 
+        $message = trim((string) ($validated['message'] ?? ''));
+        $message = $message === '' ? null : $message;
+        $attachPdf = $request->boolean('attach_pdf', true);
+        $this->workflow->submit($quotation, $user, $approvers[0] ?? null, $message);
+        foreach ($approvers as $approver) {
+            $this->mailer->approvalRequest($quotation, $approver, $user, $message, $attachPdf);
+        }
+        foreach ($copies as $address) {
+            $this->mailer->approvalCopy($quotation, $address, $approvers, $user, $message, $attachPdf);
+        }
+
+        $names = array_map(fn (User $approver): string => $approver->name, $approvers);
         $this->audit($request, 'quotation.submitted', $user, $quotation, $department, [
             'quotation_number' => $quotation->quotation_number,
             'status' => $quotation->status,
-            'approver_id' => $approver->id,
-            'approver' => $approver->name,
+            'approver_id' => $approvers[0]->id ?? null,
+            'approver' => $approvers[0]->name ?? null,
+            'approver_ids' => array_map(fn (User $approver): int => $approver->id, $approvers),
+            'copies' => $copies,
         ]);
 
-        Inertia::flash('toast', ['type' => 'success', 'message' => 'Sent to '.$approver->name.' for approval.']);
+        $everyone = [...$names, ...$copies];
+        $toast = 'Sent for approval to '.(count($everyone) === 1
+            ? $everyone[0]
+            : implode(', ', array_slice($everyone, 0, -1)).' and '.end($everyone)).'.';
+        if ($approvers === []) {
+            $toast .= ' Any approver in your department can approve it.';
+        }
+        Inertia::flash('toast', ['type' => 'success', 'message' => $toast]);
 
         return back();
     }
@@ -1464,7 +1538,7 @@ class QuotationController extends Controller
      *
      * @return array{
      *     0: array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string},
-     *     1: Customer,
+     *     1: array<string, mixed>,
      *     2: User,
      *     3: array{lines: list<array<string, mixed>>, charges: list<array<string, mixed>>, subtotal: float, discount_total: float, additional_charges_total: float, additional_tax_total: float, tax_total: float, total: float},
      *     4: array{groups: array<string, string>, lineKeys: list<?string>, lineImages?: list<?int>, groupImages?: array<string, ?int>}
@@ -1472,8 +1546,13 @@ class QuotationController extends Controller
      */
     private function prepareDraft(Request $request, Department $department, ?Quotation $existing = null): array
     {
+        // A customer typed on the form (no saved one picked) lives only in
+        // the quotation's snapshot; it is not added to Customers.
+        $typed = $this->typedCustomer($request);
         $data = $this->validatePayload($request, $department);
-        $customer = $this->resolveCustomer($department, $data['customer_id']);
+        $customer = $typed === null
+            ? $this->linkedCustomer($this->resolveCustomer($department, $data['customer_id']))
+            : $this->typedSnapshot($typed);
         $assignedTo = $this->resolveAssignee($department, $data['assigned_to']);
         $calculation = $this->calculator->calculate(
             $department,
@@ -1514,14 +1593,14 @@ class QuotationController extends Controller
      * assignee, dates, terms and the server-computed totals.
      *
      * @param  array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string}  $data
+     * @param  array<string, mixed>  $customer  customer_id and the customer_* snapshot
      * @param  array{subtotal: float, discount_total: float, additional_charges_total: float, additional_tax_total: float, tax_total: float, total: float}  $calculation
      * @return array<string, mixed>
      */
-    private function draftAttributes(array $data, Customer $customer, User $assignedTo, array $calculation): array
+    private function draftAttributes(array $data, array $customer, User $assignedTo, array $calculation): array
     {
         return [
-            'customer_id' => $customer->id,
-            ...Quotation::customerSnapshot($customer),
+            ...$customer,
             'assigned_to' => $assignedTo->id,
             'title' => $data['title'],
             'currency' => $data['currency'],
@@ -1722,6 +1801,99 @@ class QuotationController extends Controller
             'total' => round((float) $quotation->total, 2),
             'currency' => $quotation->currency ?: 'USD',
         ], $status);
+    }
+
+    /**
+     * The typed customer of the form (`new_customer`), validated, when no
+     * saved customer is picked. Null when a saved customer is used.
+     *
+     * @return array<string, ?string>|null
+     */
+    private function typedCustomer(Request $request): ?array
+    {
+        $raw = $request->input('new_customer');
+        if (filled($request->input('customer_id')) || ! is_array($raw)) {
+            return null;
+        }
+
+        // Nothing typed: the usual "choose a customer" error applies.
+        $typedAnything = array_filter($raw, fn (mixed $value): bool => is_string($value) && trim($value) !== '');
+        if ($typedAnything === []) {
+            return null;
+        }
+
+        $validated = $request->validate([
+            'new_customer.name' => ['required', 'string', 'max:255'],
+            'new_customer.phone' => ['required', 'string', 'max:32', function (string $attribute, mixed $value, \Closure $fail): void {
+                $digits = strlen(Customer::phoneDigits((string) $value));
+                if ($digits < 7 || $digits > 15) {
+                    $fail('The phone needs 7 to 15 digits.');
+                }
+            }],
+            'new_customer.email' => ['nullable', 'email', 'max:255'],
+            'new_customer.company' => ['nullable', 'string', 'max:255'],
+            'new_customer.contact_person' => ['nullable', 'string', 'max:255'],
+            'new_customer.billing_address' => ['nullable', 'string', 'max:2000'],
+            'new_customer.tax_number' => ['nullable', 'string', 'max:64'],
+            'new_customer.country' => ['nullable', 'string', 'max:100'],
+            'new_customer.state' => ['nullable', 'string', 'max:100'],
+            'new_customer.city' => ['nullable', 'string', 'max:100'],
+            'new_customer.postal_code' => ['nullable', 'string', 'max:32'],
+        ], [
+            'new_customer.name.required' => 'Enter the customer name.',
+            'new_customer.phone.required' => 'Enter the customer phone.',
+        ]);
+
+        /** @var array<string, mixed> $fields */
+        $fields = $validated['new_customer'];
+        $value = static fn (string $key): ?string => isset($fields[$key]) && trim((string) $fields[$key]) !== ''
+            ? trim((string) $fields[$key])
+            : null;
+
+        // The placeholder only passes the payload rules; the quotation keeps
+        // no link to Customers (see typedSnapshot()).
+        $request->merge(['customer_id' => 0]);
+
+        return [
+            'name' => (string) $value('name'),
+            'phone' => $value('phone'),
+            'email' => ($email = $value('email')) === null ? null : mb_strtolower($email),
+            'company' => $value('company'),
+            'contact_person' => $value('contact_person'),
+            'billing_address' => $value('billing_address'),
+            'tax_number' => $value('tax_number'),
+            'country' => $value('country'),
+            'state' => $value('state'),
+            'city' => $value('city'),
+            'postal_code' => $value('postal_code'),
+        ];
+    }
+
+    /**
+     * The quotation's customer columns for a saved customer.
+     *
+     * @return array<string, mixed>
+     */
+    private function linkedCustomer(Customer $customer): array
+    {
+        return ['customer_id' => $customer->id, ...Quotation::customerSnapshot($customer)];
+    }
+
+    /**
+     * The quotation's customer columns for a customer typed on the form:
+     * no link to Customers, only the snapshot.
+     *
+     * @param  array<string, ?string>  $fields
+     * @return array<string, mixed>
+     */
+    private function typedSnapshot(array $fields): array
+    {
+        $snapshot = ['customer_id' => null];
+        foreach (['name', 'company', 'contact_person', 'email', 'phone', 'billing_address', 'tax_number', 'country', 'state', 'city', 'postal_code'] as $key) {
+            $snapshot['customer_'.$key] = $fields[$key] ?? null;
+        }
+
+        return $snapshot;
     }
 
     private function resolveCustomer(Department $department, int $customerId): Customer
@@ -1985,21 +2157,29 @@ class QuotationController extends Controller
                 ->where(fn ($query) => $query->whereNull('archived_at')->when($keepId !== null, fn ($inner) => $inner->orWhere('id', $keepId)))
                 ->orderBy('name')
                 ->get()
-                ->map(fn (Customer $customer): array => [
-                    'id' => $customer->id,
-                    'name' => $customer->name,
-                    'email' => $customer->email,
-                    'phone' => $customer->phone,
-                    'company' => $customer->company,
-                    'contact_person' => $customer->contact_person,
-                    'billing_address' => $customer->billing_address,
-                    'tax_number' => $customer->tax_number,
-                    'country' => $customer->country,
-                    'state' => $customer->state,
-                    'city' => $customer->city,
-                    'postal_code' => $customer->postal_code,
-                ])->all(),
+                ->map(fn (Customer $customer): array => $this->customerOption($customer))->all(),
         );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function customerOption(Customer $customer): array
+    {
+        return [
+            'id' => $customer->id,
+            'name' => $customer->name,
+            'email' => $customer->email,
+            'phone' => $customer->phone,
+            'company' => $customer->company,
+            'contact_person' => $customer->contact_person,
+            'billing_address' => $customer->billing_address,
+            'tax_number' => $customer->tax_number,
+            'country' => $customer->country,
+            'state' => $customer->state,
+            'city' => $customer->city,
+            'postal_code' => $customer->postal_code,
+        ];
     }
 
     /**
@@ -2231,7 +2411,7 @@ class QuotationController extends Controller
     }
 
     /**
-     * @return array{approvers: list<array{id:int, name:string, email:string}>, last_approver_id: ?int, message: string}
+     * @return array{approvers: list<array{id:int, name:string, email:string}>, last_approver_id: ?int, can_copy: bool, max_approvers: int, max_copies: int, message: string}
      */
     private function approvalChoices(Quotation $quotation, Department $department, User $user): array
     {
@@ -2249,6 +2429,9 @@ class QuotationController extends Controller
         return [
             'approvers' => $approvers,
             'last_approver_id' => in_array($last, $offered, true) ? $last : ($offered[0] ?? null),
+            'can_copy' => true,
+            'max_approvers' => self::MAX_APPROVERS,
+            'max_copies' => self::MAX_APPROVAL_COPIES,
             'message' => 'Please review '.$quotation->quotation_number.($customer ? ' for '.$customer : '').'.',
         ];
     }

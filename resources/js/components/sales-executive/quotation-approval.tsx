@@ -1,5 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 import {
+    Check,
     CornerUpLeft,
     Info,
     Lock,
@@ -7,7 +8,9 @@ import {
     MessageSquareWarning,
     Pencil,
     Send,
+    Plus,
     ShieldCheck,
+    X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -22,13 +25,6 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '@/components/ui/select';
 import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -46,6 +42,10 @@ export type ApprovalInfo = {
 export type ApproverChoices = {
     approvers: { id: number; name: string; email: string }[];
     last_approver_id: number | null;
+    /** May copies go to other addresses (needs quotation email). */
+    can_copy?: boolean;
+    max_approvers?: number;
+    max_copies?: number;
     message: string;
 };
 
@@ -94,31 +94,93 @@ export function SubmitForApprovalButton({
     openOnLoad?: boolean;
 }) {
     const [open, setOpen] = useState(openOnLoad);
-    const [approver, setApprover] = useState(
-        choices?.last_approver_id ? String(choices.last_approver_id) : '',
+    // Several approvers may be ticked; any of them can approve.
+    const [picked, setPicked] = useState<number[]>(
+        choices?.last_approver_id ? [choices.last_approver_id] : [],
     );
+    const [copies, setCopies] = useState<string[]>([]);
+    const [copyText, setCopyText] = useState('');
+    const [copyError, setCopyError] = useState<string | null>(null);
+    const maxApprovers = choices?.max_approvers ?? 10;
+    const maxCopies = choices?.max_copies ?? 10;
     const [message, setMessage] = useState(choices?.message ?? '');
     const [attachPdf, setAttachPdf] = useState(true);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [sending, setSending] = useState(false);
     const approvers = choices?.approvers ?? [];
 
+    const copyErrorFromServer =
+        errors.cc ??
+        Object.entries(errors).find(([key]) => key.startsWith('cc.'))?.[1];
+    const addCopy = () => {
+        const address = copyText.trim().replace(/,$/, '');
+
+        if (address === '') {
+            return;
+        }
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+            setCopyError('Enter a valid email address.');
+
+            return;
+        }
+
+        // An approver's own address picks them as an approver.
+        const approver = approvers.find(
+            (person) => person.email.toLowerCase() === address.toLowerCase(),
+        );
+
+        if (approver) {
+            setPicked((current) =>
+                current.includes(approver.id)
+                    ? current
+                    : [...current, approver.id],
+            );
+            setCopyText('');
+
+            return;
+        }
+
+        if (
+            copies.some((item) => item.toLowerCase() === address.toLowerCase())
+        ) {
+            setCopyText('');
+
+            return;
+        }
+
+        setCopies((current) => [...current, address].slice(0, maxCopies));
+        setCopyText('');
+    };
+
     const send = () => {
         if (sending) {
             return;
         }
 
+        // A typed address not yet added still goes with the request.
+        const pending = copyText.trim();
+        const allCopies =
+            pending !== '' && !copies.includes(pending)
+                ? [...copies, pending]
+                : copies;
+
         setSending(true);
         router.post(
             `/sales-executive/quotations/${quotationId}/submit`,
             {
-                approver_id: approver === '' ? null : Number(approver),
+                approver_ids: picked,
+                cc: allCopies,
                 message,
                 attach_pdf: attachPdf,
             },
             {
                 preserveScroll: true,
-                onSuccess: () => setOpen(false),
+                onSuccess: () => {
+                    setOpen(false);
+                    setCopies([]);
+                    setCopyText('');
+                },
                 onError: (bag) => setErrors(bag),
                 onFinish: () => setSending(false),
             },
@@ -155,34 +217,182 @@ export function SubmitForApprovalButton({
                     ) : (
                         <div className="space-y-4">
                             <div>
-                                <Label htmlFor="approval-approver">
-                                    To (approver)
-                                </Label>
-                                <Select
-                                    value={approver}
-                                    onValueChange={setApprover}
+                                <Label htmlFor="approval-copy">To</Label>
+                                <p className="text-xs text-slate-500">
+                                    Type any email address and press Enter, or
+                                    pick an approver below. Only approvers in
+                                    your department can approve; everyone else
+                                    gets the message and the PDF.
+                                </p>
+                                <div
+                                    className={cn(
+                                        'mt-2 flex min-h-11 flex-wrap items-center gap-1.5 rounded-lg border bg-white px-2 py-1.5 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20',
+                                        copyError ||
+                                            copyErrorFromServer ||
+                                            errors.approver_id
+                                            ? 'border-red-400'
+                                            : 'border-slate-300',
+                                    )}
+                                    onClick={() =>
+                                        document
+                                            .getElementById('approval-copy')
+                                            ?.focus()
+                                    }
                                 >
-                                    <SelectTrigger
-                                        id="approval-approver"
-                                        className="mt-1 h-10 border-slate-300"
-                                    >
-                                        <SelectValue placeholder="Choose an approver" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        {approvers.map((person) => (
-                                            <SelectItem
-                                                key={person.id}
-                                                value={String(person.id)}
+                                    {approvers
+                                        .filter((person) =>
+                                            picked.includes(person.id),
+                                        )
+                                        .map((person) => (
+                                            <span
+                                                key={`a-${person.id}`}
+                                                className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 py-0.5 pr-1 pl-2.5 text-xs text-blue-800"
+                                                title={`${person.email} · can approve`}
                                             >
-                                                {person.name} · {person.email}
-                                            </SelectItem>
+                                                <ShieldCheck className="size-3" />
+                                                {person.name}
+                                                <button
+                                                    type="button"
+                                                    className="rounded-full p-0.5 text-blue-600 hover:bg-blue-100"
+                                                    aria-label={`Remove ${person.name}`}
+                                                    onClick={() =>
+                                                        setPicked((current) =>
+                                                            current.filter(
+                                                                (id) =>
+                                                                    id !==
+                                                                    person.id,
+                                                            ),
+                                                        )
+                                                    }
+                                                >
+                                                    <X className="size-3" />
+                                                </button>
+                                            </span>
                                         ))}
-                                    </SelectContent>
-                                </Select>
-                                {errors.approver_id && (
+                                    {copies.map((address) => (
+                                        <span
+                                            key={address}
+                                            className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 py-0.5 pr-1 pl-2.5 text-xs text-slate-700"
+                                        >
+                                            {address}
+                                            <button
+                                                type="button"
+                                                className="rounded-full p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                                                aria-label={`Remove ${address}`}
+                                                onClick={() =>
+                                                    setCopies((current) =>
+                                                        current.filter(
+                                                            (item) =>
+                                                                item !==
+                                                                address,
+                                                        ),
+                                                    )
+                                                }
+                                            >
+                                                <X className="size-3" />
+                                            </button>
+                                        </span>
+                                    ))}
+                                    <input
+                                        id="approval-copy"
+                                        type="email"
+                                        value={copyText}
+                                        autoComplete="off"
+                                        placeholder={
+                                            picked.length + copies.length === 0
+                                                ? 'name@company.com'
+                                                : 'Add another email'
+                                        }
+                                        disabled={copies.length >= maxCopies}
+                                        onChange={(event) => {
+                                            setCopyText(event.target.value);
+                                            setCopyError(null);
+                                        }}
+                                        onKeyDown={(event) => {
+                                            if (
+                                                event.key === 'Enter' ||
+                                                event.key === ',' ||
+                                                event.key === ' '
+                                            ) {
+                                                event.preventDefault();
+                                                addCopy();
+                                            } else if (
+                                                event.key === 'Backspace' &&
+                                                copyText === '' &&
+                                                copies.length > 0
+                                            ) {
+                                                setCopies((current) =>
+                                                    current.slice(0, -1),
+                                                );
+                                            }
+                                        }}
+                                        onBlur={addCopy}
+                                        className="h-8 min-w-[12rem] flex-1 border-0 bg-transparent px-1 text-sm text-slate-900 outline-none placeholder:text-slate-400"
+                                    />
+                                </div>
+                                {(copyError ??
+                                    copyErrorFromServer ??
+                                    errors.approver_id ??
+                                    errors.approver_ids) && (
                                     <p className="mt-1 text-sm text-red-600">
-                                        {errors.approver_id}
+                                        {copyError ??
+                                            copyErrorFromServer ??
+                                            errors.approver_id ??
+                                            errors.approver_ids}
                                     </p>
+                                )}
+                                {approvers.length > 0 && (
+                                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                        <span className="text-xs text-slate-500">
+                                            Approvers:
+                                        </span>
+                                        {approvers.map((person) => {
+                                            const on = picked.includes(
+                                                person.id,
+                                            );
+
+                                            return (
+                                                <button
+                                                    key={person.id}
+                                                    type="button"
+                                                    aria-pressed={on}
+                                                    disabled={
+                                                        !on &&
+                                                        picked.length >=
+                                                            maxApprovers
+                                                    }
+                                                    title={person.email}
+                                                    className={cn(
+                                                        'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs',
+                                                        on
+                                                            ? 'border-blue-600 bg-blue-600 text-white'
+                                                            : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:text-blue-700',
+                                                    )}
+                                                    onClick={() =>
+                                                        setPicked((current) =>
+                                                            on
+                                                                ? current.filter(
+                                                                      (id) =>
+                                                                          id !==
+                                                                          person.id,
+                                                                  )
+                                                                : [
+                                                                      ...current,
+                                                                      person.id,
+                                                                  ],
+                                                        )
+                                                    }
+                                                >
+                                                    {on ? (
+                                                        <Check className="size-3" />
+                                                    ) : (
+                                                        <Plus className="size-3" />
+                                                    )}
+                                                    {person.name}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
                                 )}
                             </div>
                             <div>
@@ -239,7 +449,9 @@ export function SubmitForApprovalButton({
                             disabled={
                                 sending ||
                                 approvers.length === 0 ||
-                                approver === ''
+                                (picked.length === 0 &&
+                                    copies.length === 0 &&
+                                    copyText.trim() === '')
                             }
                             onClick={send}
                         >

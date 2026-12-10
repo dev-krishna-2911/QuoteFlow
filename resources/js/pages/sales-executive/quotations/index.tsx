@@ -18,6 +18,14 @@ import { SalesStatusBadge } from '@/components/sales-executive/status-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
@@ -91,6 +99,7 @@ export default function ManageQuotations({
     counts,
     totalCount,
     filters,
+    drafts,
     abilities,
 }: {
     quotations: {
@@ -103,8 +112,36 @@ export default function ManageQuotations({
     counts: Record<string, number>;
     totalCount: number;
     filters: Filters;
-    abilities: { createQuotation: boolean };
+    drafts: { deletable: number; others: number };
+    abilities: { createQuotation: boolean; deleteDrafts: boolean };
 }) {
+    const [deleteOpen, setDeleteOpen] = useState(false);
+    const [deleting, setDeleting] = useState(false);
+    const [deleteError, setDeleteError] = useState<string | null>(null);
+    const deleteDrafts = () => {
+        router.post(
+            '/sales-executive/quotations/delete-drafts',
+            {
+                expected: drafts.deletable,
+                search: filters.search,
+                status: filters.status,
+                owner: filters.owner,
+                from: filters.from,
+                to: filters.to,
+            },
+            {
+                preserveScroll: true,
+                onStart: () => setDeleting(true),
+                onFinish: () => setDeleting(false),
+                onError: (errors) =>
+                    setDeleteError(
+                        errors.expected ??
+                            'The drafts could not be deleted. Try again.',
+                    ),
+                onSuccess: () => setDeleteOpen(false),
+            },
+        );
+    };
     const [search, setSearch] = useState(filters.search);
     const [from, setFrom] = useState(filters.from);
     const [to, setTo] = useState(filters.to);
@@ -353,7 +390,91 @@ export default function ManageQuotations({
                             >
                                 Reset
                             </Button>
+                            {abilities.deleteDrafts && drafts.deletable > 0 && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-10 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 sm:ml-auto"
+                                    onClick={() => {
+                                        setDeleteError(null);
+                                        setDeleteOpen(true);
+                                    }}
+                                >
+                                    <Trash2 className="size-4" />
+                                    Delete all drafts ({drafts.deletable})
+                                </Button>
+                            )}
                         </form>
+                        <Dialog
+                            open={deleteOpen}
+                            onOpenChange={(open) =>
+                                !deleting && setDeleteOpen(open)
+                            }
+                        >
+                            <DialogContent className="sm:max-w-md">
+                                <DialogHeader>
+                                    <DialogTitle>
+                                        Delete {drafts.deletable} draft
+                                        {drafts.deletable === 1 ? '' : 's'}?
+                                    </DialogTitle>
+                                    <DialogDescription>
+                                        Every draft quotation{' '}
+                                        {filtered
+                                            ? 'matching the current search and filters'
+                                            : 'in this list'}{' '}
+                                        is deleted at once. This cannot be
+                                        undone.
+                                    </DialogDescription>
+                                </DialogHeader>
+                                <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                                    {drafts.others > 0 && (
+                                        <li>
+                                            {drafts.others} of them{' '}
+                                            {drafts.others === 1
+                                                ? 'was'
+                                                : 'were'}{' '}
+                                            made by others in your department.
+                                            Choose &quot;Created by me&quot;
+                                            first to delete just yours.
+                                        </li>
+                                    )}
+                                    <li>
+                                        Pending approval, approved, sent,
+                                        accepted and rejected quotations are
+                                        kept: only drafts can be deleted.
+                                    </li>
+                                </ul>
+                                {deleteError && (
+                                    <p
+                                        role="alert"
+                                        className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+                                    >
+                                        {deleteError}
+                                    </p>
+                                )}
+                                <DialogFooter>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        disabled={deleting}
+                                        onClick={() => setDeleteOpen(false)}
+                                    >
+                                        Cancel
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        disabled={deleting}
+                                        onClick={deleteDrafts}
+                                        className="bg-red-600 text-white hover:bg-red-700"
+                                    >
+                                        <Trash2 className="size-4" />
+                                        {deleting
+                                            ? 'Deleting…'
+                                            : `Delete ${drafts.deletable} draft${drafts.deletable === 1 ? '' : 's'}`}
+                                    </Button>
+                                </DialogFooter>
+                            </DialogContent>
+                        </Dialog>
                     </CardHeader>
                     <CardContent>
                         {quotations.data.length === 0 ? (

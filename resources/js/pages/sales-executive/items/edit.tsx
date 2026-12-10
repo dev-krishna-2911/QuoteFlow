@@ -362,6 +362,65 @@ export default function ItemEdit({
         return formFrom(item, defaults);
     });
     const [chosenKind, setChosenKind] = useState(!isNew || variantOf !== null);
+    // "Add category" on the start screen: saved as a department spec template.
+    const [categoryOpen, setCategoryOpen] = useState(false);
+    const [categoryName, setCategoryName] = useState('');
+    const [categoryRows, setCategoryRows] = useState('');
+    const [categoryBusy, setCategoryBusy] = useState(false);
+    const [categoryErrors, setCategoryErrors] = useState<
+        Record<string, string>
+    >({});
+    const saveCategory = () => {
+        const name = categoryName.trim();
+        const rows = categoryRows
+            .split(/[\n,]/)
+            .map((row) => row.trim())
+            .filter((row) => row !== '')
+            .slice(0, MAX_ROWS)
+            .map((row) => ({
+                section: null,
+                name: row.slice(0, 120),
+                unit: null,
+                is_key: false,
+            }));
+
+        router.post(
+            '/sales-executive/spec-templates',
+            { name, category: name, rows },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                onStart: () => setCategoryBusy(true),
+                onFinish: () => setCategoryBusy(false),
+                onError: (errors) =>
+                    setCategoryErrors({
+                        name: (errors.name ?? errors.category ?? '').replace(
+                            'Another template already has this name.',
+                            'You already have a category with this name. Pick it on this page.',
+                        ),
+                        rows:
+                            Object.entries(errors).find(([key]) =>
+                                key.startsWith('rows'),
+                            )?.[1] ?? '',
+                    }),
+                onSuccess: (page) => {
+                    const saved = (
+                        page.props.templates as typeof templates | undefined
+                    )?.find(
+                        (template) =>
+                            template.name.toLowerCase() === name.toLowerCase(),
+                    );
+                    setCategoryOpen(false);
+                    setCategoryName('');
+                    setCategoryRows('');
+
+                    if (saved) {
+                        startWith(saved);
+                    }
+                },
+            },
+        );
+    };
     const [tab, setTab] = useState<TabKey>('basic');
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [saving, setSaving] = useState(false);
@@ -490,6 +549,18 @@ export default function ItemEdit({
         return map;
     }, [fields]);
 
+    const startWith = (template: (typeof templates)[number]) => {
+        setForm((current) => ({
+            ...current,
+            category: current.category || (template.category ?? template.name),
+            spec_rows:
+                template.rows.length > 0
+                    ? fromTemplate(template.rows)
+                    : [blankRow()],
+        }));
+        setChosenKind(true);
+    };
+
     if (!chosenKind) {
         return (
             <>
@@ -497,63 +568,10 @@ export default function ItemEdit({
                 <div className="flex flex-col gap-6">
                     <SalesPageHeading
                         title="New item"
-                        description="What are you adding? It fills the spec rows you usually need. You can change everything after."
+                        description="Start blank, or pick one of your categories to fill the spec rows it usually needs. You can change everything after."
                     />
                     <SalesManageTabs />
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {kinds.map((kind) => (
-                            <button
-                                key={kind.key}
-                                type="button"
-                                onClick={() => {
-                                    setForm((current) => ({
-                                        ...current,
-                                        category:
-                                            current.category || kind.category,
-                                        item_type: kind.item_type,
-                                        unit: kind.unit,
-                                        spec_rows: fromTemplate(kind.rows),
-                                    }));
-                                    setChosenKind(true);
-                                }}
-                                className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-blue-300 hover:bg-blue-50/40"
-                            >
-                                <span className="block font-medium text-slate-900">
-                                    {kind.name}
-                                </span>
-                                <span className="mt-1 block text-sm text-slate-500">
-                                    {kind.rows
-                                        .slice(0, 4)
-                                        .map((row) => row.name)
-                                        .join(', ')}
-                                    {kind.rows.length > 4 ? '…' : ''}
-                                </span>
-                            </button>
-                        ))}
-                        {templates.map((template) => (
-                            <button
-                                key={`t${template.id}`}
-                                type="button"
-                                onClick={() => {
-                                    setForm((current) => ({
-                                        ...current,
-                                        category:
-                                            current.category ||
-                                            (template.category ?? ''),
-                                        spec_rows: fromTemplate(template.rows),
-                                    }));
-                                    setChosenKind(true);
-                                }}
-                                className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-blue-300 hover:bg-blue-50/40"
-                            >
-                                <span className="block font-medium text-slate-900">
-                                    {template.name}
-                                </span>
-                                <span className="mt-1 block text-sm text-slate-500">
-                                    Your template · {template.rows.length} rows
-                                </span>
-                            </button>
-                        ))}
                         <button
                             type="button"
                             onClick={() => {
@@ -563,7 +581,7 @@ export default function ItemEdit({
                                 }));
                                 setChosenKind(true);
                             }}
-                            className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4 text-left transition-colors hover:border-blue-300"
+                            className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-blue-300 hover:bg-blue-50/40"
                         >
                             <span className="block font-medium text-slate-900">
                                 Start blank
@@ -572,8 +590,153 @@ export default function ItemEdit({
                                 Type your own rows or paste a table.
                             </span>
                         </button>
+                        <button
+                            type="button"
+                            onClick={() => setCategoryOpen(true)}
+                            className="flex items-start gap-3 rounded-2xl border border-dashed border-blue-300 bg-blue-50/40 p-4 text-left transition-colors hover:border-blue-400 hover:bg-blue-50"
+                        >
+                            <Plus className="mt-0.5 size-5 shrink-0 text-blue-700" />
+                            <span>
+                                <span className="block font-medium text-blue-800">
+                                    Add category
+                                </span>
+                                <span className="mt-1 block text-sm text-slate-600">
+                                    Name the kind of item, e.g. Laptop or Glass
+                                    bottle, and the spec rows it needs. It is
+                                    kept for next time.
+                                </span>
+                            </span>
+                        </button>
+                        {templates.map((template) => (
+                            <button
+                                key={`t${template.id}`}
+                                type="button"
+                                onClick={() => startWith(template)}
+                                className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-blue-300 hover:bg-blue-50/40"
+                            >
+                                <span className="block font-medium text-slate-900">
+                                    {template.name}
+                                </span>
+                                <span className="mt-1 block text-sm text-slate-500">
+                                    {template.rows.length > 0
+                                        ? `${template.rows
+                                              .slice(0, 4)
+                                              .map((row) => row.name)
+                                              .join(
+                                                  ', ',
+                                              )}${template.rows.length > 4 ? '…' : ''}`
+                                        : 'No spec rows yet'}
+                                </span>
+                            </button>
+                        ))}
                     </div>
+                    {templates.length === 0 && (
+                        <p className="text-sm text-slate-500">
+                            No categories yet. Add one, or start blank.
+                        </p>
+                    )}
                 </div>
+                <Dialog
+                    open={categoryOpen}
+                    onOpenChange={(open) => {
+                        setCategoryOpen(open);
+                        setCategoryErrors({});
+                    }}
+                >
+                    <DialogContent className="sm:max-w-lg">
+                        <DialogHeader>
+                            <DialogTitle>Add category</DialogTitle>
+                            <DialogDescription>
+                                The kind of item you want to add. Its spec rows
+                                are filled in on every new item of this
+                                category; values are typed per item.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <form
+                            className="space-y-4"
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                saveCategory();
+                            }}
+                        >
+                            <div>
+                                <Label
+                                    htmlFor="new-category-name"
+                                    className="text-slate-800"
+                                >
+                                    Category name
+                                </Label>
+                                <Input
+                                    id="new-category-name"
+                                    value={categoryName}
+                                    maxLength={80}
+                                    autoFocus
+                                    placeholder="e.g. Laptop, Glass bottle, Laser cutting machine"
+                                    aria-invalid={Boolean(categoryErrors.name)}
+                                    onChange={(event) =>
+                                        setCategoryName(event.target.value)
+                                    }
+                                    className="mt-1 border-slate-300 bg-white text-slate-900"
+                                />
+                                {categoryErrors.name && (
+                                    <p className="mt-1 text-sm text-red-600">
+                                        {categoryErrors.name}
+                                    </p>
+                                )}
+                            </div>
+                            <div>
+                                <Label
+                                    htmlFor="new-category-rows"
+                                    className="text-slate-800"
+                                >
+                                    Spec rows{' '}
+                                    <span className="font-normal text-slate-500">
+                                        optional, one per line or comma
+                                        separated
+                                    </span>
+                                </Label>
+                                <textarea
+                                    id="new-category-rows"
+                                    value={categoryRows}
+                                    rows={4}
+                                    maxLength={3000}
+                                    placeholder={
+                                        'Processor\nRAM\nStorage\nDisplay'
+                                    }
+                                    onChange={(event) =>
+                                        setCategoryRows(event.target.value)
+                                    }
+                                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:ring-2 focus-visible:ring-blue-500/30 focus-visible:outline-none"
+                                />
+                                {categoryErrors.rows && (
+                                    <p className="mt-1 text-sm text-red-600">
+                                        {categoryErrors.rows}
+                                    </p>
+                                )}
+                            </div>
+                            <DialogFooter>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() => setCategoryOpen(false)}
+                                >
+                                    Cancel
+                                </Button>
+                                <Button
+                                    type="submit"
+                                    disabled={
+                                        categoryBusy ||
+                                        categoryName.trim() === ''
+                                    }
+                                    className="bg-blue-600 text-white hover:bg-blue-700"
+                                >
+                                    <Save className="size-4" />
+                                    Save and start the item
+                                </Button>
+                            </DialogFooter>
+                        </form>
+                    </DialogContent>
+                </Dialog>
             </>
         );
     }

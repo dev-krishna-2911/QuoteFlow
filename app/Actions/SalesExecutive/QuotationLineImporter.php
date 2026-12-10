@@ -2,12 +2,15 @@
 
 namespace App\Actions\SalesExecutive;
 
+use App\Models\Customer;
 use App\Models\Department;
+use App\Models\Item;
 use App\Models\Product;
 
 /**
- * Reads quotation lines from a CSV/TSV file or rows pasted from a
- * spreadsheet, and says what each row would become. It adds nothing and
+ * Reads quotation lines from a CSV/TSV file, rows pasted from a
+ * spreadsheet, or the rows of an Excel sheet (read by App\Support\XlsxReader),
+ * and says what each row would become. It adds nothing and
  * saves nothing: the form turns chosen rows into lines, and the server
  * recomputes every amount when the quotation is saved, as for typed lines.
  *
@@ -15,7 +18,11 @@ use App\Models\Product;
  *   taken from $columns when the user has changed them.
  * - A row that matches an active catalog product (SKU first, then exact
  *   name) keeps the catalog price, tax and discount limit.
+ * - Then a saved item in Items (code first, then exact name) becomes an
+ *   Items line; the form loads it from the library.
  * - Other rows become custom lines with the file's price, unit and tax.
+ * - Customer columns (name, company, phone, email) give the customer from
+ *   the file, matched to a saved customer by phone, then email, then company.
  * - Total rows ("Total", "GST", "Grand total") and empty rows are skipped.
  * - Numbers such as "1,25,000", "₹ 1,25,000.00" and "1.25 L" are read;
  *   text is never guessed into a number.
@@ -28,8 +35,17 @@ final class QuotationLineImporter
 
     public const MAX_COLUMNS = 30;
 
+    /** How many opening rows are looked at, and offered, for the column names. */
+    public const HEADER_ROWS = 10;
+
     /** Fields a column can be read as, in the order of the sample file. */
-    public const FIELDS = ['name', 'sku', 'description', 'quantity', 'unit', 'unit_price', 'discount_percent', 'tax_rate'];
+    public const FIELDS = [
+        'name', 'sku', 'description', 'quantity', 'unit', 'unit_price', 'discount_percent', 'tax_rate', 'picture',
+        'customer_name', 'customer_company', 'customer_phone', 'customer_email',
+    ];
+
+    /** Fields that describe the customer, not a line. */
+    private const CUSTOMER_FIELDS = ['customer_name', 'customer_company', 'customer_phone', 'customer_email'];
 
     /** Column order assumed when the rows have no heading row. */
     private const POSITIONAL = ['name', 'quantity', 'unit', 'unit_price', 'discount_percent', 'tax_rate'];
@@ -44,6 +60,11 @@ final class QuotationLineImporter
         'unit_price' => ['unit price', 'price', 'rate', 'unit rate', 'price per unit', 'rate per unit', 'unit cost', 'cost', 'basic price', 'basic rate'],
         'discount_percent' => ['disc', 'discount', 'discount percent', 'disc percent'],
         'tax_rate' => ['gst', 'gst rate', 'tax', 'tax rate', 'vat', 'vat rate', 'igst'],
+        'picture' => ['image', 'images', 'photo', 'photos', 'picture', 'pictures', 'image file', 'photo file', 'image name'],
+        'customer_name' => ['customer', 'customer name', 'contact person', 'contact name', 'client', 'client name', 'buyer'],
+        'customer_company' => ['company', 'company name', 'firm', 'firm name', 'organisation', 'organization', 'customer company'],
+        'customer_phone' => ['phone', 'mobile', 'mobile no', 'phone no', 'phone number', 'contact no', 'contact number', 'whatsapp', 'tel', 'telephone'],
+        'customer_email' => ['email', 'e mail', 'email id', 'mail', 'email address'],
     ];
 
     private const TOTAL_ROW = '/^(sub ?total|total|grand total|net total|total amount|gst|igst|cgst|sgst|tax|vat|round ?off)$/';
@@ -56,43 +77,108 @@ final class QuotationLineImporter
 
     /**
      * @param  list<string|null>|null  $columns  The field for each column (null = ignore), or null to guess.
+     * @param  bool|null  $header  Whether the first row holds the column names; null to guess.
+     * @param  int|null  $headerRow  Which non-empty row (from 1) holds the column names, 0 for none; null to use $header.
      * @return array{
-     *     columns: list<array{index:int, heading:?string, field:?string}>,
+     *     columns: list<array{index:int, heading:?string, field:?string, example:?string}>,
      *     has_header: bool,
+     *     header_row: int,
+     *     header_choices: list<array{index:int, row:int, preview:string}>,
      *     truncated: bool,
-     *     rows: list<array{row:int, status:'catalog'|'new'|'attention'|'skipped', reason:?string, label:string, line:?array<string, mixed>}>,
-     *     counts: array{catalog:int, new:int, attention:int, skipped:int}
+     *     rows: list<array{row:int, status:'catalog'|'item'|'new'|'attention'|'skipped', reason:?string, label:string, line:?array<string, mixed>, picture_name:?string}>,
+     *     counts: array{catalog:int, item:int, new:int, attention:int, skipped:int},
+     *     customer: array{name:?string, company:?string, phone:?string, email:?string, saved:?array{id:int, name:string, company:?string}}|null
      * }
      */
-    public function parse(string $content, Department $department, ?array $columns = null): array
+    public function parse(string $content, Department $department, ?array $columns = null, ?bool $header = null, ?int $headerRow = null): array
     {
-        $records = $this->records($this->toUtf8($content));
-        $truncated = false;
+        return $this->parseRecords($this->textRecords($content), $department, $columns, $header, $headerRow);
+    }
 
-        if ($records === []) {
-            return ['columns' => [], 'has_header' => false, 'truncated' => false, 'rows' => [], 'counts' => ['catalog' => 0, 'new' => 0, 'attention' => 0, 'skipped' => 0]];
+    /**
+     * The non-empty rows of CSV/TSV text (UTF-8 or Windows-1252), each with
+     * its line number. Also used by the Items import for a CSV file.
+     *
+     * @return list<array{row: int, cells: list<string|null>}>
+     */
+    public function textRecords(string $content): array
+    {
+        $records = [];
+        foreach ($this->records($this->toUtf8($content)) as $index => $cells) {
+            $records[] = ['row' => $index + 1, 'cells' => $cells];
         }
 
-        $width = min(self::MAX_COLUMNS, max(array_map('count', $records)));
-        $guessed = $this->guessHeader($records[0], $width);
-        $hasHeader = $guessed !== null;
-        $headings = $hasHeader ? array_map(fn (int $i): ?string => $this->clean($records[0][$i] ?? null), range(0, $width - 1)) : array_fill(0, $width, null);
+        return $records;
+    }
+
+    /**
+     * The same reading for rows that come with their own row numbers, such
+     * as an Excel sheet's.
+     *
+     * @param  list<array{row: int, cells: list<string|null>}>  $records
+     * @param  list<string|null>|null  $columns
+     * @param  bool|null  $header  Whether the first row holds the column names; null to guess.
+     * @param  int|null  $headerRow  Which non-empty row (from 1) holds the column names, 0 for none; null to use $header.
+     * @return array{
+     *     columns: list<array{index:int, heading:?string, field:?string, example:?string}>,
+     *     has_header: bool,
+     *     header_row: int,
+     *     header_choices: list<array{index:int, row:int, preview:string}>,
+     *     truncated: bool,
+     *     rows: list<array{row:int, status:'catalog'|'item'|'new'|'attention'|'skipped', reason:?string, label:string, line:?array<string, mixed>, picture_name:?string}>,
+     *     counts: array{catalog:int, item:int, new:int, attention:int, skipped:int},
+     *     customer: array{name:?string, company:?string, phone:?string, email:?string, saved:?array{id:int, name:string, company:?string}}|null
+     * }
+     */
+    public function parseRecords(array $records, Department $department, ?array $columns = null, ?bool $header = null, ?int $headerRow = null): array
+    {
+        $truncated = false;
+        $counts = ['catalog' => 0, 'item' => 0, 'new' => 0, 'attention' => 0, 'skipped' => 0];
+
+        if ($records === []) {
+            return ['columns' => [], 'has_header' => false, 'header_row' => 0, 'header_choices' => [], 'truncated' => false, 'rows' => [], 'counts' => $counts, 'customer' => null];
+        }
+
+        $width = max(1, min(self::MAX_COLUMNS, max(array_map(fn (array $record): int => count($record['cells']), $records))));
+
+        // Which row holds the column names: picked by hand, the "first row"
+        // tick, or guessed from the opening rows (a title or a note above the
+        // table is common). Rows above it are not items.
+        if ($headerRow !== null) {
+            $headerIndex = $headerRow > 0 && $headerRow <= min(count($records), self::HEADER_ROWS) ? $headerRow - 1 : null;
+        } elseif ($header !== null) {
+            $headerIndex = $header ? 0 : null;
+        } else {
+            $headerIndex = $this->headerIndex($records);
+        }
+
+        $hasHeader = $headerIndex !== null;
+        $first = $headerIndex !== null ? $records[$headerIndex]['cells'] : [];
+        $guessed = $hasHeader ? $this->guessHeader($first, $width) : null;
+        $headings = $hasHeader ? array_map(fn (int $i): ?string => $this->clean($first[$i] ?? null), range(0, $width - 1)) : array_fill(0, $width, null);
         $fields = $columns !== null
             ? $this->fieldsFrom($columns, $width)
             : ($guessed ?? $this->positional($width));
-        $dataRows = $hasHeader ? array_slice($records, 1, null, true) : $records;
+        $dataRows = $headerIndex !== null ? array_slice($records, $headerIndex + 1) : $records;
 
         if (count($dataRows) > self::MAX_ROWS) {
-            $dataRows = array_slice($dataRows, 0, self::MAX_ROWS, true);
+            $dataRows = array_slice($dataRows, 0, self::MAX_ROWS);
             $truncated = true;
         }
 
-        $products = $this->catalog($department);
+        $library = ['catalog' => $this->catalog($department), 'items' => $this->savedItems($department)];
         $rows = [];
-        $counts = ['catalog' => 0, 'new' => 0, 'attention' => 0, 'skipped' => 0];
+        $customer = ['name' => null, 'company' => null, 'phone' => null, 'email' => null];
 
-        foreach ($dataRows as $index => $record) {
-            $row = $this->row($record, $fields, $index + 1, $products);
+        foreach ($dataRows as $record) {
+            foreach ($fields as $i => $field) {
+                if ($field !== null && in_array($field, self::CUSTOMER_FIELDS, true)) {
+                    $key = substr($field, 9);
+                    $customer[$key] ??= $this->clean($record['cells'][$i] ?? null);
+                }
+            }
+
+            $row = $this->row($record['cells'], $fields, $record['row'], $library);
 
             if ($row === null) {
                 continue;
@@ -103,12 +189,71 @@ final class QuotationLineImporter
         }
 
         return [
-            'columns' => array_map(fn (int $i): array => ['index' => $i, 'heading' => $headings[$i], 'field' => $fields[$i]], range(0, $width - 1)),
+            'columns' => array_map(fn (int $i): array => [
+                'index' => $i,
+                'heading' => $headings[$i],
+                'field' => $fields[$i],
+                'example' => $this->example($dataRows, $i),
+            ], range(0, $width - 1)),
             'has_header' => $hasHeader,
+            'header_row' => $headerIndex !== null ? $headerIndex + 1 : 0,
+            'header_choices' => $this->headerChoices($records),
             'truncated' => $truncated,
             'rows' => $rows,
             'counts' => $counts,
+            'customer' => $this->fileCustomer($customer, $department),
         ];
+    }
+
+    /**
+     * The customer from the file's customer columns, with the saved customer
+     * it matches: same phone first, then email, then company name.
+     *
+     * @param  array{name: ?string, company: ?string, phone: ?string, email: ?string}  $typed
+     * @return array{name:?string, company:?string, phone:?string, email:?string, saved:?array{id:int, name:string, company:?string}}|null
+     */
+    private function fileCustomer(array $typed, Department $department): ?array
+    {
+        $typed = array_map(fn (?string $value): ?string => $value === null ? null : mb_substr($value, 0, 190), $typed);
+
+        if (array_filter($typed) === []) {
+            return null;
+        }
+
+        $active = fn () => Customer::query()->where('department_id', $department->id)->whereNull('archived_at');
+        $saved = Customer::withSamePhone($department->id, $typed['phone'])
+            ?? ($typed['email'] !== null ? $active()->whereRaw('lower(email) = ?', [mb_strtolower($typed['email'])])->orderBy('id')->first() : null)
+            ?? ($typed['company'] !== null ? $active()->whereRaw('lower(company) = ?', [mb_strtolower($typed['company'])])->orderBy('id')->first() : null);
+
+        return [
+            ...$typed,
+            'saved' => $saved instanceof Customer ? ['id' => $saved->id, 'name' => $saved->name, 'company' => $saved->company] : null,
+        ];
+    }
+
+    /**
+     * Active saved items by lower-case code and name.
+     *
+     * @return array{byCode: array<string, Item>, byName: array<string, Item>}
+     */
+    private function savedItems(Department $department): array
+    {
+        $byCode = [];
+        $byName = [];
+
+        Item::query()
+            ->where('department_id', $department->id)
+            ->active()
+            ->orderBy('id')
+            ->each(function (Item $item) use (&$byCode, &$byName): void {
+                if ($item->code !== null && trim($item->code) !== '') {
+                    $byCode[mb_strtolower(trim($item->code))] ??= $item;
+                }
+
+                $byName[mb_strtolower(trim($item->name))] ??= $item;
+            });
+
+        return ['byCode' => $byCode, 'byName' => $byName];
     }
 
     /**
@@ -173,10 +318,12 @@ final class QuotationLineImporter
     private function records(string $content): array
     {
         $content = str_replace(["\r\n", "\r"], "\n", $content);
-        $firstLine = strtok($content, "\n") ?: '';
+        // The separator is read from the opening lines, not only the first:
+        // a title line above the table has none.
+        $opening = implode("\n", array_slice(explode("\n", $content, self::HEADER_ROWS + 1), 0, self::HEADER_ROWS));
         $delimiter = match (true) {
-            str_contains($firstLine, "\t") => "\t",
-            substr_count($firstLine, ';') > substr_count($firstLine, ',') => ';',
+            str_contains($opening, "\t") => "\t",
+            substr_count($opening, ';') > substr_count($opening, ',') => ';',
             default => ',',
         };
 
@@ -217,6 +364,50 @@ final class QuotationLineImporter
         }
 
         return $content;
+    }
+
+    /**
+     * The first of the opening rows that reads as column names, or null.
+     *
+     * @param  list<array{row: int, cells: list<string|null>}>  $records
+     */
+    public function headerIndex(array $records): ?int
+    {
+        foreach (array_slice($records, 0, self::HEADER_ROWS) as $index => $record) {
+            $width = max(1, min(self::MAX_COLUMNS, count($record['cells'])));
+
+            if ($this->guessHeader($record['cells'], $width) !== null) {
+                return $index;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The opening rows, offered as "Column names are in" choices.
+     *
+     * @param  list<array{row: int, cells: list<string|null>}>  $records
+     * @return list<array{index:int, row:int, preview:string}>
+     */
+    private function headerChoices(array $records): array
+    {
+        $choices = [];
+
+        foreach (array_slice($records, 0, self::HEADER_ROWS) as $index => $record) {
+            $cells = array_values(array_filter(
+                array_map(fn (?string $cell): ?string => $this->clean($cell), $record['cells']),
+                fn (?string $cell): bool => $cell !== null,
+            ));
+            $preview = implode(' · ', array_slice($cells, 0, 4));
+            $choices[] = [
+                'index' => $index + 1,
+                'row' => $record['row'],
+                'preview' => mb_strlen($preview) > 70 ? mb_substr($preview, 0, 69).'…' : $preview,
+            ];
+        }
+
+        return $choices;
     }
 
     /**
@@ -319,32 +510,50 @@ final class QuotationLineImporter
     /**
      * @param  list<string|null>  $record
      * @param  list<string|null>  $fields
-     * @param  array{bySku: array<string, Product>, byName: array<string, Product>}  $products
-     * @return array{row:int, status:'catalog'|'new'|'attention'|'skipped', reason:?string, label:string, line:?array<string, mixed>}|null
+     * @param  array{catalog: array{bySku: array<string, Product>, byName: array<string, Product>}, items: array{byCode: array<string, Item>, byName: array<string, Item>}}  $library
+     * @return array{row:int, status:'catalog'|'item'|'new'|'attention'|'skipped', reason:?string, label:string, line:?array<string, mixed>, picture_name:?string}|null
      */
-    private function row(array $record, array $fields, int $rowNumber, array $products): ?array
+    private function row(array $record, array $fields, int $rowNumber, array $library): ?array
     {
         $cells = [];
 
         foreach ($fields as $i => $field) {
-            if ($field !== null) {
+            if ($field !== null && ! in_array($field, self::CUSTOMER_FIELDS, true)) {
                 $cells[$field] = $this->clean($record[$i] ?? null);
             }
         }
 
         $name = $cells['name'] ?? null;
         $sku = $cells['sku'] ?? null;
+        $picture = $cells['picture'] ?? null;
+        unset($cells['picture']);
 
+        // Only customer details (or nothing) on this row: no line to make.
         if ($name === null && $sku === null && array_filter($cells) === []) {
             return null;
         }
 
         $label = $name ?? $sku ?? 'Row '.$rowNumber;
-        $attention = fn (string $reason): array => ['row' => $rowNumber, 'status' => 'attention', 'reason' => $reason, 'label' => $label, 'line' => null];
+        // Only a file name is kept, matched to the pictures added in the dialog.
+        $pictureName = $picture === null ? null : mb_substr(basename(str_replace('\\', '/', $picture)), 0, 200);
+        $attention = fn (string $reason): array => ['row' => $rowNumber, 'status' => 'attention', 'reason' => $reason, 'label' => $label, 'line' => null, 'picture_name' => $pictureName];
 
         if ($name !== null && preg_match(self::TOTAL_ROW, $this->headingKey($name)) === 1) {
-            return ['row' => $rowNumber, 'status' => 'skipped', 'reason' => 'A total row', 'label' => $label, 'line' => null];
+            return ['row' => $rowNumber, 'status' => 'skipped', 'reason' => 'A total row', 'label' => $label, 'line' => null, 'picture_name' => null];
         }
+
+        return $this->lineRow($cells, $name, $sku, $label, $rowNumber, $library, $attention) + ['picture_name' => $pictureName];
+    }
+
+    /**
+     * @param  array<string, string|null>  $cells
+     * @param  array{catalog: array{bySku: array<string, Product>, byName: array<string, Product>}, items: array{byCode: array<string, Item>, byName: array<string, Item>}}  $library
+     * @param  \Closure(string): array{row:int, status:'attention', reason:string, label:string, line:null, picture_name:?string}  $attention
+     * @return array{row:int, status:'catalog'|'item'|'new'|'attention', reason:?string, label:string, line:?array<string, mixed>}
+     */
+    private function lineRow(array $cells, ?string $name, ?string $sku, string $label, int $rowNumber, array $library, \Closure $attention): array
+    {
+        $products = $library['catalog'];
 
         [$quantity, $quantityUnit] = self::quantity($cells['quantity'] ?? null);
 
@@ -372,6 +581,13 @@ final class QuotationLineImporter
 
         if ($product instanceof Product) {
             return $this->catalogRow($product, $rowNumber, (int) $quantity, $discount, $cells['unit_price'] ?? null);
+        }
+
+        $item = ($sku !== null ? ($library['items']['byCode'][mb_strtolower($sku)] ?? null) : null)
+            ?? ($name !== null ? ($library['items']['byName'][mb_strtolower($name)] ?? null) : null);
+
+        if ($item instanceof Item) {
+            return $this->itemRow($item, $rowNumber, (int) $quantity, $discount, $cells['unit_price'] ?? null);
         }
 
         if ($name === null) {
@@ -458,6 +674,64 @@ final class QuotationLineImporter
                 'discount_percent' => $discount,
             ],
         ];
+    }
+
+    /**
+     * A saved item: the form loads it from Items with its specs and supply.
+     * Its own price is kept; a fixed-price item keeps its discount limit.
+     *
+     * @return array{row:int, status:'item', reason:?string, label:string, line:array<string, mixed>}
+     */
+    private function itemRow(Item $item, int $rowNumber, int $quantity, float $discount, ?string $filePrice): array
+    {
+        $notes = [];
+        $price = round((float) $item->price, 2);
+        $filePriceNumber = self::number($filePrice);
+
+        if ($filePriceNumber !== null && $price > 0 && abs($filePriceNumber - $price) >= 0.01) {
+            $notes[] = 'saved item price kept';
+        }
+
+        $cap = $item->fixed_price ? (float) $item->max_discount_percent : 100.0;
+        if ($discount > $cap) {
+            $notes[] = 'discount limited to '.rtrim(rtrim(number_format($cap, 2), '0'), '.').'%';
+            $discount = $cap;
+        }
+
+        return [
+            'row' => $rowNumber,
+            'status' => 'item',
+            'reason' => $notes === [] ? null : ucfirst(implode('; ', $notes)),
+            'label' => $item->name,
+            'line' => [
+                'line_type' => 'item',
+                'item_id' => $item->id,
+                'name' => $item->name,
+                'sku' => $item->code,
+                'unit' => $item->unit,
+                'quantity' => $quantity,
+                'unit_price' => $price,
+                'tax_rate' => round((float) $item->tax_rate, 2),
+                'discount_percent' => $discount,
+            ],
+        ];
+    }
+
+    /**
+     * The first filled cell of a column, shown next to it ("Example").
+     *
+     * @param  list<array{row: int, cells: list<string|null>}>  $records
+     */
+    private function example(array $records, int $column): ?string
+    {
+        foreach (array_slice($records, 0, 20) as $record) {
+            $value = $this->clean($record['cells'][$column] ?? null);
+            if ($value !== null) {
+                return mb_substr($value, 0, 60);
+            }
+        }
+
+        return null;
     }
 
     private function clean(?string $value): ?string

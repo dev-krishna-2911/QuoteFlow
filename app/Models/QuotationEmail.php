@@ -36,6 +36,9 @@ class QuotationEmail extends Model
 {
     public const KIND_APPROVAL_REQUEST = 'approval_request';
 
+    /** A copy of an approval request to someone who is not an approver. */
+    public const KIND_APPROVAL_COPY = 'approval_copy';
+
     public const KIND_APPROVED = 'approved';
 
     public const KIND_RETURNED = 'returned';
@@ -45,6 +48,7 @@ class QuotationEmail extends Model
     /** @var array<string, string> */
     public const KIND_LABELS = [
         self::KIND_APPROVAL_REQUEST => 'Approval request',
+        self::KIND_APPROVAL_COPY => 'Approval request (copy)',
         self::KIND_APPROVED => 'Approved notice',
         self::KIND_RETURNED => 'Returned notice',
         self::KIND_CUSTOMER => 'To the customer',

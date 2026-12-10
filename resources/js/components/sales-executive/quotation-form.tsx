@@ -1,25 +1,29 @@
-import { Link, router, useForm } from '@inertiajs/react';
+import { Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     AlertCircle,
     ArrowDown,
     ArrowUp,
     Boxes,
+    ArrowLeft,
+    ChevronDown,
     Copy,
+    Download,
     ExternalLink,
+    LayoutTemplate,
+    Upload,
     MoreHorizontal,
-    Percent,
     History,
-    Building2,
     Check,
-    FileUp,
     ImagePlus,
-    FolderPlus,
+    FileSpreadsheet,
+    Layers,
+    Package,
+    SlidersHorizontal,
     Link2,
     Loader2,
-    Mail,
     PenLine,
-    Phone,
     Plus,
+    RotateCcw,
     Save,
     Search,
     Send,
@@ -28,6 +32,11 @@ import {
     X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { SalesPageHeading } from '@/components/sales-executive/page-heading';
+import {
+    EmailHistory,
+    type QuotationEmailRow,
+} from '@/components/sales-executive/quotation-approval';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -53,6 +62,7 @@ import type {
     QuotationDocumentFrom,
 } from '@/components/sales-executive/quotation-document';
 import {
+    type ImportCustomer,
     type ImportedLine,
     QuotationImportDialog,
 } from '@/components/sales-executive/quotation-import-dialog';
@@ -95,6 +105,7 @@ import {
     subQuantity,
 } from '@/components/sales-executive/item-line';
 import { ItemPicker } from '@/components/sales-executive/item-picker';
+import type { ItemSearchHit } from '@/components/sales-executive/item-picker';
 import {
     DEFAULT_LAYOUT,
     type QuotationLayoutDesign,
@@ -109,13 +120,14 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 import {
     DELIVERY_PRESETS,
     PAYMENT_PRESETS,
     suggestTitle,
     WARRANTY_PRESETS,
 } from '@/lib/quotation-terms';
-import { formatDate } from '@/lib/format';
+import { formatDate, formatDateTime } from '@/lib/format';
 import {
     type UploadedPicture,
     uploadQuotationPicture,
@@ -204,6 +216,8 @@ export type QuotationFormCharge = {
 export type QuotationFormValues = {
     title: string;
     customer_id: number | '';
+    /** A customer typed on the form; saved to Customers with the quotation. */
+    new_customer?: TypedCustomer;
     assigned_to: number | '';
     currency: string;
     issue_date: string;
@@ -420,6 +434,8 @@ export function QuotationForm({
     company,
     quotationNumber,
     canImportLines = false,
+    heading,
+    activity,
     layouts,
     builtInLayout,
     currentLayout,
@@ -458,6 +474,15 @@ export function QuotationForm({
     quotationNumber?: string;
     /** Import lines from a file or pasted rows (CSV import feature). */
     canImportLines?: boolean;
+    /** The page heading, with Import from file and Change layout beside it. */
+    heading?: {
+        title: string;
+        description?: string;
+        actions?: ReactNode;
+        below?: ReactNode;
+    };
+    /** Edit only: emails and history for the Activity card. */
+    activity?: { emails: QuotationEmailRow[]; history: ActivityEvent[] };
     /** The department's active layouts. */
     layouts?: QuotationLayoutChoices;
     builtInLayout?: QuotationLayoutDesign;
@@ -481,6 +506,14 @@ export function QuotationForm({
     canSaveLead?: boolean;
 }) {
     const [customerDialog, setCustomerDialog] = useState(false);
+    // "Use the customer from the file" with no saved match: the new-customer
+    // dialog opens filled with what the file says.
+    const [customerPrefill, setCustomerPrefill] = useState<{
+        name: string;
+        company: string;
+        phone: string;
+        email: string;
+    } | null>(null);
     const [selectedCustomerId, setSelectedCustomerId] = useState<number | ''>(
         initial?.customer_id ?? '',
     );
@@ -510,7 +543,7 @@ export function QuotationForm({
                   payment_terms: defaults?.payment_terms ?? '',
                   delivery_terms: defaults?.delivery_terms ?? '',
                   warranty_terms: defaults?.warranty_terms ?? '',
-                  items: [emptyItem()],
+                  items: [emptyCustomItem()],
                   additional_charges: [],
                   groups: [],
                   layout_id: layouts?.default_id ?? '',
@@ -773,30 +806,22 @@ export function QuotationForm({
         );
     };
 
-    const addItem = () => {
-        form.setData('items', [
-            ...form.data.items,
-            emptyItem(productOptions[0]?.id ?? ''),
-        ]);
-    };
-
-    const addCustomItem = () => {
-        form.setData('items', [...form.data.items, emptyCustomItem()]);
-    };
-
     // Items library (add item.md 7.1): the picked item fills a line with its
     // specs, included supply and optional extras.
     const [itemPickerOpen, setItemPickerOpen] = useState(false);
     const [itemPickError, setItemPickError] = useState<string | null>(null);
+    // A group's "Saved item" button opens the picker for that group.
+    const [pickerGroup, setPickerGroup] = useState<string | null>(null);
     const addLibraryItem = async (id: number) => {
         setItemPickError(null);
 
         try {
             const library = await fetchLibraryItem(id);
             // An empty starting line is replaced rather than left behind.
+            const line = lineFromItem(library);
             form.setData('items', [
                 ...form.data.items.filter((item) => !isBlankLine(item)),
-                lineFromItem(library),
+                pickerGroup ? { ...line, group_key: pickerGroup } : line,
             ]);
             setItemPickerOpen(false);
         } catch (problem) {
@@ -811,6 +836,8 @@ export function QuotationForm({
     // Import: the dialog returns the ticked rows, shown as "Add in one
     // click" chips. A chip becomes a normal line, fully editable.
     const [importOpen, setImportOpen] = useState(false);
+    // What happened on this page before it was saved (Activity card).
+    const [localActivity, setLocalActivity] = useState<ActivityEvent[]>([]);
     const [importChips, setImportChips] = useState<{
         source: string;
         total: number;
@@ -819,15 +846,13 @@ export function QuotationForm({
     const linesKept = form.data.items.filter((item) => !isBlankLine(item));
     const lineRoom = MAX_LINES - linesKept.length;
 
-    const addImported = (lines: ImportedLine[]) => {
+    const addImported = async (lines: ImportedLine[]) => {
         const adding = lines.slice(0, Math.max(0, lineRoom));
 
         if (adding.length === 0) {
             return;
         }
 
-        // An empty starting line is replaced rather than left behind.
-        form.setData('items', [...linesKept, ...adding.map(importedToLine)]);
         setImportChips((current) =>
             current
                 ? {
@@ -838,6 +863,111 @@ export function QuotationForm({
                   }
                 : current,
         );
+
+        const built = await Promise.all(adding.map(buildImportedLine));
+
+        if (built.some((line) => line.pictureFailed)) {
+            toast.error(
+                'A picture from the file could not be used. The line was added without it.',
+            );
+        }
+
+        // An empty starting line is replaced rather than left behind.
+        form.setData((data) => ({
+            ...data,
+            items: [
+                ...data.items.filter((item) => !isBlankLine(item)),
+                ...built.map((line) => line.item),
+            ].slice(0, MAX_LINES),
+        }));
+    };
+
+    // "Use the customer from the file" (E5): a saved match is picked, a new
+    // one fills the typed customer fields (not saved to Customers).
+    const useImportedCustomer = async (customer: ImportCustomer) => {
+        if (customer.saved) {
+            const saved =
+                customerMap.get(customer.saved.id) ??
+                (await fetchCustomer(customer.saved.id));
+
+            if (saved) {
+                setCustomerOptions((current) =>
+                    current.some((item) => item.id === saved.id)
+                        ? current
+                        : [...current, saved],
+                );
+                selectCustomer(saved);
+            }
+
+            return;
+        }
+
+        // A new one is typed onto this quotation only; Save customer keeps it.
+        setSelectedCustomerId('');
+        form.setData((data) => ({
+            ...data,
+            customer_id: '',
+            new_customer: {
+                ...EMPTY_TYPED_CUSTOMER,
+                ...data.new_customer,
+                name: customer.name ?? customer.company ?? '',
+                company: customer.company ?? '',
+                phone: customer.phone ?? '',
+                email: customer.email ?? '',
+            },
+        }));
+        toast.success(
+            'The customer from the file is on this quotation. Press Save customer to keep them in Customers.',
+        );
+    };
+
+    // An empty line always waits at the end (P3.6). It is drawn, not kept:
+    // typing into it adds a real line, so it never reaches a save.
+    const lastLine = form.data.items[form.data.items.length - 1];
+    const showGhostLine =
+        form.data.items.length < MAX_LINES &&
+        !(lastLine && isBlankLine(lastLine));
+
+    // Typing a name suggests saved items and catalog products (P3.7).
+    const pickLineSuggestion = async (index: number, pick: LineSuggestion) => {
+        if (pick.kind === 'product') {
+            const option = pick.product;
+            setProductOptions((current) =>
+                current.some((existing) => existing.id === option.id)
+                    ? current
+                    : [...current, option],
+            );
+            form.setData((data) => ({
+                ...data,
+                items: placeLine(data.items, index, (current) => ({
+                    line_type: 'catalog',
+                    product_id: option.id,
+                    quantity: current?.quantity ?? 1,
+                    discount_percent: 0,
+                    group_key: current?.group_key,
+                })),
+            }));
+
+            return;
+        }
+
+        try {
+            const library = await fetchLibraryItem(pick.hit.id);
+            form.setData((data) => ({
+                ...data,
+                items: placeLine(data.items, index, (current) => ({
+                    ...lineFromItem(library),
+                    quantity: current?.quantity ?? 1,
+                    group_key: current?.group_key,
+                })),
+            }));
+        } catch (problem) {
+            toast.error(
+                problem instanceof Error
+                    ? problem.message
+                    : 'This item could not be added.',
+            );
+        }
     };
 
     const removeItem = (index: number) => {
@@ -1848,6 +1978,160 @@ export function QuotationForm({
     const [savedId, setSavedId] = useState<number | undefined>(quotationId);
     const [autosaveNumber, setAutosaveNumber] = useState<string | undefined>();
     const savedIdRef = useRef<number | undefined>(quotationId);
+
+    // A refresh keeps the form: it is kept in this tab's session storage and
+    // put back on load. Leaving the page inside the app, a finished save and
+    // Clear form remove it, so the next new quotation starts empty.
+    const authUserId =
+        (usePage().props as { auth?: { user?: { id?: number } } }).auth?.user
+            ?.id ?? 0;
+    const stateKey = `quoteflow.quotation-form.${authUserId}.${quotationId ?? 'new'}`;
+    const [restored, setRestored] = useState(false);
+    // Set when leaving a new quotation that cannot be saved yet.
+    const keepOnLeaveRef = useRef(false);
+    useEffect(() => {
+        let stored: {
+            v?: number;
+            search?: string;
+            data?: QuotationFormValues;
+            currency?: string;
+            customer?: QuotationCustomer | null;
+            savedId?: number;
+            number?: string;
+        } | null = null;
+
+        try {
+            stored = JSON.parse(
+                window.sessionStorage.getItem(stateKey) ?? 'null',
+            );
+        } catch {
+            stored = null;
+        }
+
+        if (
+            stored?.v === 1 &&
+            stored.data &&
+            stored.search === window.location.search
+        ) {
+            const keep = stored;
+            form.setData(keep.data as QuotationFormValues);
+
+            if (keep.currency) {
+                setCurrency(keep.currency);
+            }
+
+            if (keep.customer) {
+                const customer = keep.customer;
+                setCustomerOptions((current) =>
+                    current.some((item) => item.id === customer.id)
+                        ? current
+                        : [...current, customer],
+                );
+                setSelectedCustomerId(customer.id);
+                setCustomerPicked(true);
+            }
+
+            if (keep.savedId && quotationId === undefined) {
+                savedIdRef.current = keep.savedId;
+                setSavedId(keep.savedId);
+                setAutosaveNumber(keep.number);
+            }
+
+            toast.success(
+                quotationId === undefined
+                    ? 'Your unfinished quotation was put back. Clear form starts a new one.'
+                    : 'Your unsaved changes were put back.',
+            );
+        }
+
+        setRestored(true);
+
+        return () => {
+            // Unmounted = left the page inside the app (a refresh never
+            // unmounts). An unfinished new quotation is kept for when you
+            // come back; otherwise the copy is no longer needed.
+            if (!keepOnLeaveRef.current) {
+                window.sessionStorage.removeItem(stateKey);
+            }
+        };
+        // Runs once, when the page opens.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // Kept up to date as you type (after the stored copy was put back).
+    const storeNowRef = useRef<() => void>(() => undefined);
+    storeNowRef.current = () => {
+        try {
+            window.sessionStorage.setItem(
+                stateKey,
+                JSON.stringify({
+                    v: 1,
+                    search: window.location.search,
+                    data: form.data,
+                    currency,
+                    customer: selectedCustomer ?? null,
+                    savedId: savedIdRef.current,
+                    number: autosaveNumber,
+                }),
+            );
+        } catch {
+            // Storage full or blocked: nothing is kept.
+        }
+    };
+    useEffect(() => {
+        if (!restored) {
+            return;
+        }
+
+        const timer = window.setTimeout(() => {
+            try {
+                window.sessionStorage.setItem(
+                    stateKey,
+                    JSON.stringify({
+                        v: 1,
+                        search: window.location.search,
+                        data: form.data,
+                        currency,
+                        customer: selectedCustomer ?? null,
+                        savedId: savedIdRef.current,
+                        number: autosaveNumber,
+                    }),
+                );
+            } catch {
+                // Storage full or blocked: the form still works, a refresh
+                // just starts again.
+            }
+        }, 300);
+
+        return () => window.clearTimeout(timer);
+    }, [
+        restored,
+        stateKey,
+        form.data,
+        currency,
+        selectedCustomer,
+        savedId,
+        autosaveNumber,
+    ]);
+
+    // Clear form: everything typed goes; an auto-saved draft stays in
+    // Manage Quotations.
+    const clearForm = () => {
+        if (
+            !window.confirm(
+                savedIdRef.current
+                    ? 'Clear the form and start a new quotation? The draft already saved stays in Manage Quotations.'
+                    : 'Clear everything on this form and start again?',
+            )
+        ) {
+            return;
+        }
+
+        stoppedRef.current = true;
+        leaveRef.current.bypass = true;
+        window.sessionStorage.removeItem(stateKey);
+        window.location.assign(window.location.pathname);
+    };
     const [autosave, setAutosave] = useState<AutosaveStatus>({
         state: 'idle',
     });
@@ -1857,7 +2141,11 @@ export function QuotationForm({
         null,
     );
     const stoppedRef = useRef(false);
-    const autosavePayload = JSON.stringify({ ...form.data, currency });
+    const autosavePayload = JSON.stringify({
+        ...form.data,
+        items: savedLines(form.data.items),
+        currency,
+    });
     const autosaveReady = isReadyToAutosave(form.data);
 
     const runAutosave = async (): Promise<void> => {
@@ -1865,7 +2153,11 @@ export function QuotationForm({
             await inFlightRef.current;
         }
 
-        const payload = JSON.stringify({ ...form.data, currency });
+        const payload = JSON.stringify({
+            ...form.data,
+            items: savedLines(form.data.items),
+            currency,
+        });
 
         if (
             stoppedRef.current ||
@@ -1906,6 +2198,7 @@ export function QuotationForm({
 
                 if (response.ok && body.id) {
                     savedIdRef.current = body.id;
+
                     setSavedId(body.id);
                     lastSavedRef.current = payload;
                     setLastSavedPayload(payload);
@@ -1988,6 +2281,7 @@ export function QuotationForm({
     useEffect(() => {
         leaveRef.current.pending =
             form.isDirty &&
+            hasContent(form.data) &&
             !stoppedRef.current &&
             autosavePayload !== lastSavedRef.current;
         leaveRef.current.ready = autosaveReady;
@@ -2031,9 +2325,20 @@ export function QuotationForm({
                 return;
             }
 
+            // A new quotation that cannot be saved yet is kept in this tab
+            // and comes back when Create Quotation is opened again.
+            if (quotationId === undefined) {
+                keepOnLeaveRef.current = true;
+                storeNowRef.current();
+                guard.bypass = true;
+                router.visit(visit.url.href);
+
+                return;
+            }
+
             if (
                 window.confirm(
-                    'This quotation cannot be saved yet: it needs a customer and at least one complete item. Leave and lose these changes?',
+                    'These changes cannot be saved yet: the quotation needs a customer and at least one complete item. Leave and lose them?',
                 )
             ) {
                 guard.bypass = true;
@@ -2053,6 +2358,110 @@ export function QuotationForm({
         };
     }, []);
 
+    // Download PDF: the PDF is made from the saved quotation, so unsaved
+    // changes are saved as a draft first.
+    const [pdfBusy, setPdfBusy] = useState(false);
+    const [layoutDialog, setLayoutDialog] = useState(false);
+    // Terms show as a summary; Change opens the editors. Errors open them.
+    const [termsOpen, setTermsOpen] = useState(false);
+    const downloadPdf = async () => {
+        setPdfBusy(true);
+
+        try {
+            const payload = JSON.stringify({
+                ...form.data,
+                items: savedLines(form.data.items),
+                currency,
+            });
+
+            // A new quotation is saved even when nothing was changed yet.
+            if (
+                (form.isDirty || savedIdRef.current === undefined) &&
+                !stoppedRef.current &&
+                payload !== lastSavedRef.current
+            ) {
+                await runAutosave();
+
+                if (lastSavedRef.current !== payload) {
+                    toast.error(
+                        'The quotation could not be saved, so the PDF was not made. Check the form and try again.',
+                    );
+
+                    return;
+                }
+            }
+
+            const id = savedIdRef.current;
+
+            if (!id) {
+                toast.error(
+                    'Add the customer and one complete line first, then download the PDF.',
+                );
+
+                return;
+            }
+
+            window.location.assign(
+                `/sales-executive/quotations/${id}/pdf/download`,
+            );
+        } finally {
+            setPdfBusy(false);
+        }
+    };
+
+    // Edit on the page (E4) types on the saved quotation, so the draft is
+    // saved first, then the page editor opens with its own Save.
+    const [handBusy, setHandBusy] = useState(false);
+    const editOnPage = async () => {
+        if (savedIdRef.current === undefined && !isReadyToAutosave(form.data)) {
+            toast.error(
+                'Add the customer and one complete line first, then edit on the page.',
+            );
+
+            return;
+        }
+
+        setHandBusy(true);
+
+        try {
+            const payload = JSON.stringify({
+                ...form.data,
+                items: savedLines(form.data.items),
+                currency,
+            });
+
+            if (
+                (form.isDirty || savedIdRef.current === undefined) &&
+                !stoppedRef.current &&
+                payload !== lastSavedRef.current
+            ) {
+                await runAutosave();
+
+                if (lastSavedRef.current !== payload) {
+                    toast.error(
+                        'The quotation could not be saved, so it cannot be edited on the page yet. Check the form and try again.',
+                    );
+
+                    return;
+                }
+            }
+
+            const id = savedIdRef.current;
+
+            if (!id) {
+                toast.error(
+                    'Add the customer and one complete line first, then edit on the page.',
+                );
+
+                return;
+            }
+
+            router.visit(`/sales-executive/quotations/${id}?hand=1`);
+        } finally {
+            setHandBusy(false);
+        }
+    };
+
     const submit = async (options: {
         submit?: boolean;
         generateLink?: boolean;
@@ -2067,6 +2476,7 @@ export function QuotationForm({
 
         form.transform((data) => ({
             ...data,
+            items: savedLines(data.items),
             currency: currency,
             submit: options.submit ?? false,
             generate_link: options.generateLink ?? false,
@@ -2074,6 +2484,7 @@ export function QuotationForm({
 
         const id = savedIdRef.current;
         const visitOptions = {
+            onSuccess: () => window.sessionStorage.removeItem(stateKey),
             onError: () => {
                 // Validation failed: the user stays on the form, so resume.
                 stoppedRef.current = false;
@@ -2239,7 +2650,8 @@ export function QuotationForm({
             }
         }
 
-        const customer = selectedCustomer;
+        const customer =
+            selectedCustomer ?? typedPreviewCustomer(form.data.new_customer);
         const executive = executives.find(
             (person) => person.id === Number(form.data.assigned_to),
         );
@@ -2326,6 +2738,7 @@ export function QuotationForm({
         productMap,
         maxDiscountPercent,
         selectedCustomer,
+        form.data.new_customer,
         executives,
         quotationNumber,
         autosaveNumber,
@@ -2350,6 +2763,61 @@ export function QuotationForm({
             ...groups,
             { key, name: `Group ${groups.length + 1}` },
         ]);
+    };
+
+    /**
+     * Add item inside a group: a new line already in that group, placed after
+     * the group's last line. An empty line is reused rather than doubled, and
+     * the cursor goes to the new line's name.
+     */
+    const addItemToGroup = (key: string) => {
+        const items = form.data.items;
+        const inGroup = items.flatMap((item, index) =>
+            item.group_key === key ? [index] : [],
+        );
+        const blankInGroup = inGroup.find((index) => isBlankLine(items[index]));
+        let target: number;
+        let next: QuotationFormItem[];
+
+        if (blankInGroup !== undefined) {
+            target = blankInGroup;
+            next = items;
+        } else {
+            const spare = items.findIndex(
+                (item) => isBlankLine(item) && !item.group_key,
+            );
+
+            if (inGroup.length === 0 && spare !== -1) {
+                target = spare;
+                next = items.map((item, index) =>
+                    index === spare ? { ...item, group_key: key } : item,
+                );
+            } else if (items.length >= MAX_LINES) {
+                toast.error(`A quotation holds at most ${MAX_LINES} lines.`);
+
+                return;
+            } else {
+                target =
+                    inGroup.length > 0
+                        ? inGroup[inGroup.length - 1] + 1
+                        : items.length;
+                next = [
+                    ...items.slice(0, target),
+                    { ...emptyCustomItem(), group_key: key },
+                    ...items.slice(target),
+                ];
+            }
+        }
+
+        if (next !== items) {
+            form.setData('items', next);
+        }
+
+        window.setTimeout(() => {
+            const input = document.getElementById(`custom-name-${target}`);
+            input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            input?.focus({ preventScroll: true });
+        }, 50);
     };
 
     const setGroupPicture = (key: string, picture: UploadedPicture | null) => {
@@ -2468,6 +2936,12 @@ export function QuotationForm({
         });
     })();
 
+    const termsEditing =
+        termsOpen ||
+        TERM_FIELDS.some((key) =>
+            Boolean((errors as Record<string, string | undefined>)[key]),
+        );
+
     const groupPicker = (index: number, item: QuotationFormItem) =>
         groups.length > 0 ? (
             <LineGroupPicker
@@ -2480,227 +2954,94 @@ export function QuotationForm({
         ) : null;
 
     return (
-        <div className="grid gap-4 xl:grid-cols-[1.65fr_1fr] xl:items-start">
-            <div className="space-y-4">
-                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                            <h2 className="text-base font-semibold text-slate-900">
-                                Quotation details
-                            </h2>
-                            <p className="text-sm text-slate-500">
-                                Title, customer, dates and assigned Sales
-                                Executive.
-                            </p>
-                        </div>
-                        {canCreateCustomer && (
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={() => setCustomerDialog(true)}
-                            >
-                                <UserPlus className="size-4" />
-                                New customer
-                            </Button>
-                        )}
-                    </div>
-
-                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                        <div className="sm:col-span-2">
-                            <Label htmlFor="title">Quotation title</Label>
-                            <Input
-                                id="title"
-                                value={form.data.title}
-                                onChange={(event) =>
-                                    form.setData('title', event.target.value)
-                                }
-                                className="mt-1 h-11 border-slate-300"
-                                placeholder="e.g. Laser cutting system upgrade"
-                                maxLength={120}
-                                aria-invalid={Boolean(errors.title)}
-                            />
-                            {titleSuggestion &&
-                                titleSuggestion !== form.data.title && (
-                                    <button
-                                        type="button"
-                                        onClick={() =>
-                                            form.setData(
-                                                'title',
-                                                titleSuggestion,
-                                            )
-                                        }
-                                        className="mt-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-left text-xs font-medium text-blue-700 hover:bg-blue-100"
-                                    >
-                                        Use “{titleSuggestion}”
-                                    </button>
-                                )}
-                            {errors.title && (
-                                <p className="mt-1 text-sm text-red-600">
-                                    {errors.title}
-                                </p>
-                            )}
-                        </div>
-
-                        <div
-                            id="quotation-customer"
-                            className="scroll-mt-24 sm:col-span-2"
-                        >
-                            <CustomerSearchFields
-                                selected={selectedCustomer}
-                                canCreateCustomer={canCreateCustomer}
-                                integrationEnabled={apiIntegrationEnabled}
-                                onSelect={(customer) => {
-                                    setCustomerOptions((current) =>
-                                        current.some(
-                                            (existing) =>
-                                                existing.id === customer.id,
-                                        )
-                                            ? current
-                                            : [...current, customer],
-                                    );
-                                    selectCustomer(customer);
-                                }}
-                                onClear={() => {
-                                    setSelectedCustomerId('');
-                                    form.setData('customer_id', '');
-                                }}
-                                onRequestCreate={() => setCustomerDialog(true)}
-                                invalid={Boolean(errors.customer_id)}
-                                error={errors.customer_id}
-                            />
-                        </div>
-
-                        <div>
-                            <Label htmlFor="issue_date">Issue date</Label>
-                            <Input
-                                id="issue_date"
-                                type="date"
-                                value={form.data.issue_date}
-                                onChange={(event) => {
-                                    const nextIssue = event.target.value;
-                                    // Keep the same validity period when the issue date moves.
-                                    const days = daysBetween(
-                                        form.data.issue_date,
-                                        form.data.valid_until,
-                                    );
-                                    form.setData((data) => ({
-                                        ...data,
-                                        issue_date: nextIssue,
-                                        valid_until:
-                                            days !== null &&
-                                            days >= 1 &&
-                                            nextIssue
-                                                ? addDays(nextIssue, days)
-                                                : data.valid_until,
-                                    }));
-                                }}
-                                className="mt-1 h-11 border-slate-300"
-                                aria-invalid={Boolean(errors.issue_date)}
-                            />
-                            {errors.issue_date && (
-                                <p className="mt-1 text-sm text-red-600">
-                                    {errors.issue_date}
-                                </p>
-                            )}
-                        </div>
-                        <div>
-                            <Label htmlFor="valid_until">
-                                Valid until (optional)
-                            </Label>
-                            <Input
-                                id="valid_until"
-                                type="date"
-                                value={form.data.valid_until}
-                                onChange={(event) =>
-                                    form.setData(
-                                        'valid_until',
-                                        event.target.value,
-                                    )
-                                }
-                                className="mt-1 h-11 border-slate-300"
-                                aria-invalid={Boolean(errors.valid_until)}
-                            />
-                            {errors.valid_until && (
-                                <p className="mt-1 text-sm text-red-600">
-                                    {errors.valid_until}
-                                </p>
-                            )}
-                        </div>
-                        <ValidityField
-                            issueDate={form.data.issue_date}
-                            validUntil={form.data.valid_until}
-                            onChange={(value) =>
-                                form.setData('valid_until', value)
-                            }
-                        />
-                        <div>
-                            <Label htmlFor="assigned_to">
-                                Assigned Sales Executive
-                            </Label>
-                            <Select
-                                value={
-                                    form.data.assigned_to === ''
-                                        ? undefined
-                                        : String(form.data.assigned_to)
-                                }
-                                onValueChange={(value) =>
-                                    form.setData('assigned_to', Number(value))
-                                }
-                            >
-                                <SelectTrigger
-                                    id="assigned_to"
-                                    className="mt-1 h-11 border-slate-300"
+        <div className="space-y-4">
+            {heading && (
+                <SalesPageHeading
+                    title={heading.title}
+                    description={heading.description}
+                    actions={
+                        <>
+                            {heading.actions}
+                            {canImportLines && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-10 border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                                    onClick={() => setImportOpen(true)}
                                 >
-                                    <SelectValue placeholder="Select an executive" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {executives.map((executive) => (
-                                        <SelectItem
-                                            key={executive.id}
-                                            value={String(executive.id)}
-                                        >
-                                            {executive.name}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                            {errors.assigned_to && (
-                                <p className="mt-1 text-sm text-red-600">
-                                    {errors.assigned_to}
-                                </p>
+                                    <Upload className="size-4" />
+                                    Import from file
+                                </Button>
                             )}
-                        </div>
-                        <div>
-                            <Label htmlFor="currency">Currency</Label>
-                            <Select
-                                value={currency}
-                                onValueChange={(value) => {
-                                    setCurrency(value);
-                                    form.setData('currency', value);
-                                }}
-                            >
-                                <SelectTrigger
-                                    id="currency"
-                                    className="mt-1 h-11 border-slate-300"
+                            {layouts && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-10 border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                                    onClick={() => setLayoutDialog(true)}
                                 >
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {CURRENCIES.map((code) => (
-                                        <SelectItem key={code} value={code}>
-                                            {code}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                            {errors.currency && (
-                                <p className="mt-1 text-sm text-red-600">
-                                    {errors.currency}
-                                </p>
+                                    <LayoutTemplate className="size-4" />
+                                    Change layout
+                                </Button>
                             )}
-                        </div>
+                            {quotationId === undefined && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-10 border-slate-300 bg-white text-red-600 hover:bg-red-50 hover:text-red-700"
+                                    onClick={clearForm}
+                                    title="Empty every field and start again"
+                                >
+                                    <RotateCcw className="size-4" />
+                                    Clear form
+                                </Button>
+                            )}
+                        </>
+                    }
+                />
+            )}
+            {heading?.below}
+            <QuotationStatusStrip
+                saved={savedId !== undefined}
+                number={autosaveNumber ?? quotationNumber}
+                department={company?.department ?? null}
+                layoutTitle={activeLayout.title}
+                issueDate={form.data.issue_date}
+                validUntil={form.data.valid_until}
+                autosave={autosave}
+                blocking={
+                    checks.filter((check) => check.level === 'block').length
+                }
+                busy={form.processing}
+                canGenerateLink={canGenerateLink}
+                pdfDisabled={
+                    pdfBusy || (savedId === undefined && !autosaveReady)
+                }
+                onLayout={() => {
+                    if (layouts) {
+                        setLayoutDialog(true);
+                    }
+                }}
+                onJump={(id) =>
+                    document
+                        .getElementById(id)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+                onSaveDraft={() => submit({})}
+                onGenerateLink={() => submit({ generateLink: true })}
+                onDownloadPdf={() => void downloadPdf()}
+                onSubmit={() => submit({ submit: true })}
+            />
+            {layouts && (
+                <Dialog open={layoutDialog} onOpenChange={setLayoutDialog}>
+                    <DialogContent className="border-slate-200 bg-white text-slate-900 sm:max-w-lg">
+                        <DialogHeader>
+                            <DialogTitle>Change layout</DialogTitle>
+                            <DialogDescription className="text-slate-600">
+                                The heading, colour, sections and columns of the
+                                printed quotation. The live preview follows it.
+                            </DialogDescription>
+                        </DialogHeader>
                         {layouts && (
                             <LayoutField
                                 layouts={layouts}
@@ -2721,518 +3062,1833 @@ export function QuotationForm({
                                 }
                             />
                         )}
-                    </div>
-                </section>
-
-                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="flex items-center justify-between gap-2">
-                        <div>
-                            <h2 className="text-base font-semibold text-slate-900">
-                                Products &amp; services
-                            </h2>
-                            <p className="text-sm text-slate-500">
-                                Catalog items keep their catalog price, tax and
-                                discount limit. A custom line can be anything
-                                you type: a bottle, a laptop, a service.
-                            </p>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
+                        <DialogFooter>
                             <Button
                                 type="button"
-                                variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={addItem}
-                                disabled={
-                                    form.data.items.length >= 50 ||
-                                    productOptions.length === 0
-                                }
+                                className="bg-blue-600 text-white hover:bg-blue-700"
+                                onClick={() => setLayoutDialog(false)}
                             >
-                                <Plus className="size-4" />
-                                Add catalog item
+                                Done
                             </Button>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={() => setItemPickerOpen(true)}
-                                disabled={lineRoom <= 0}
-                            >
-                                <Boxes className="size-4" />
-                                Add item
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={addCustomItem}
-                                disabled={form.data.items.length >= 50}
-                            >
-                                <PenLine className="size-4" />
-                                Add custom line
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={addGroup}
-                                disabled={groups.length >= 20}
-                            >
-                                <FolderPlus className="size-4" />
-                                Add group
-                            </Button>
-                            {canImportLines && (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    className="border-slate-300"
-                                    onClick={() => setImportOpen(true)}
-                                >
-                                    <FileUp className="size-4" />
-                                    Import
-                                </Button>
-                            )}
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={() => {
-                                    setRepeatSearch('');
-                                    setRepeatSources(null);
-                                    setRepeatOpen(true);
-                                }}
-                                disabled={lineRoom <= 0}
-                            >
-                                <History className="size-4" />
-                                Repeat past items
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={() => {
-                                    setAllDiscount('');
-                                    setAllTax('');
-                                    setAllLinesOpen(true);
-                                }}
-                                disabled={linesKept.length === 0}
-                            >
-                                <Percent className="size-4" />
-                                All lines
-                            </Button>
-                        </div>
-                    </div>
-                    <Dialog open={repeatOpen} onOpenChange={setRepeatOpen}>
-                        <DialogContent className="max-w-2xl border-slate-200 bg-white text-slate-900">
-                            <DialogHeader>
-                                <DialogTitle>
-                                    Repeat items from a past quotation
-                                </DialogTitle>
-                                <DialogDescription className="text-slate-600">
-                                    Adds its lines at the prices quoted then;
-                                    catalog lines take today&apos;s catalog
-                                    price. This customer&apos;s quotations come
-                                    first.
-                                </DialogDescription>
-                            </DialogHeader>
-                            <Input
-                                aria-label="Search past quotations"
-                                placeholder="Number, title or customer"
-                                value={repeatSearch}
-                                onChange={(event) =>
-                                    setRepeatSearch(event.target.value)
-                                }
-                                className="h-10 border-slate-300 bg-white text-slate-900"
-                            />
-                            <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-200">
-                                {repeatSources === null ? (
-                                    <p className="p-4 text-sm text-slate-500">
-                                        Loading…
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+            )}
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] xl:items-start">
+                <div className="space-y-4">
+                    <section
+                        id="quotation-title"
+                        className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+                    >
+                        <div className="grid gap-4 sm:grid-cols-2">
+                            <div className="sm:col-span-2">
+                                <Label htmlFor="title">
+                                    Quotation title{' '}
+                                    <span className="font-normal text-slate-500">
+                                        optional, printed under
+                                        &ldquo;QUOTATION&rdquo;
+                                    </span>
+                                </Label>
+                                <Input
+                                    id="title"
+                                    value={form.data.title}
+                                    onChange={(event) =>
+                                        form.setData(
+                                            'title',
+                                            event.target.value,
+                                        )
+                                    }
+                                    className="mt-1 h-11 border-slate-300"
+                                    placeholder="e.g. Laser cutting system upgrade"
+                                    maxLength={120}
+                                    aria-invalid={Boolean(errors.title)}
+                                />
+                                {titleSuggestion &&
+                                    titleSuggestion !== form.data.title && (
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                form.setData(
+                                                    'title',
+                                                    titleSuggestion,
+                                                )
+                                            }
+                                            className="mt-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-left text-xs font-medium text-blue-700 hover:bg-blue-100"
+                                        >
+                                            Use “{titleSuggestion}”
+                                        </button>
+                                    )}
+                                {errors.title && (
+                                    <p className="mt-1 text-sm text-red-600">
+                                        {errors.title}
                                     </p>
-                                ) : repeatSources.length === 0 ? (
-                                    <p className="p-4 text-sm text-slate-500">
-                                        No past quotations found.
-                                    </p>
-                                ) : (
-                                    <ul className="divide-y divide-slate-100">
-                                        {repeatSources.map((source) => (
-                                            <li key={source.id}>
-                                                <button
-                                                    type="button"
-                                                    disabled={repeatBusy}
-                                                    onClick={() =>
-                                                        void repeatFrom(source)
-                                                    }
-                                                    className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-slate-50 disabled:opacity-60"
-                                                >
-                                                    <span className="min-w-0">
-                                                        <span className="font-medium text-slate-900">
-                                                            {source.number}
-                                                        </span>
-                                                        {source.same_customer && (
-                                                            <span className="ml-2 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                                                                This customer
-                                                            </span>
-                                                        )}
-                                                        <span className="block truncate text-xs text-slate-500">
-                                                            {[
-                                                                source.title,
-                                                                source.customer,
-                                                                formatDate(
-                                                                    source.issue_date,
-                                                                ),
-                                                                source.status_label,
-                                                            ]
-                                                                .filter(Boolean)
-                                                                .join(' · ')}
-                                                        </span>
-                                                    </span>
-                                                    <span className="shrink-0 text-right text-xs text-slate-600">
-                                                        {source.line_count}{' '}
-                                                        {source.line_count === 1
-                                                            ? 'line'
-                                                            : 'lines'}
-                                                        <span className="block font-medium text-slate-900">
-                                                            {money(
-                                                                source.total,
-                                                                source.currency,
-                                                            )}
-                                                        </span>
-                                                    </span>
-                                                </button>
-                                            </li>
-                                        ))}
-                                    </ul>
                                 )}
                             </div>
-                        </DialogContent>
-                    </Dialog>
-                    <Dialog open={allLinesOpen} onOpenChange={setAllLinesOpen}>
-                        <DialogContent className="border-slate-200 bg-white text-slate-900">
-                            <DialogHeader>
-                                <DialogTitle>Set for all lines</DialogTitle>
-                                <DialogDescription className="text-slate-600">
-                                    Leave a box empty to keep each line as it
-                                    is. Catalog and fixed-price lines stay
-                                    within their discount limit and keep their
-                                    own GST.
-                                </DialogDescription>
-                            </DialogHeader>
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                <div>
-                                    <Label
-                                        htmlFor="all-discount"
-                                        className="text-slate-700"
-                                    >
-                                        Discount %
-                                    </Label>
-                                    <Input
-                                        id="all-discount"
-                                        type="number"
-                                        min={0}
-                                        max={100}
-                                        step="0.01"
-                                        value={allDiscount}
-                                        onChange={(event) =>
-                                            setAllDiscount(event.target.value)
-                                        }
-                                        className="mt-1 h-11 border-slate-300 bg-white text-slate-900"
-                                    />
-                                </div>
-                                <div>
-                                    <Label
-                                        htmlFor="all-tax"
-                                        className="text-slate-700"
-                                    >
-                                        GST %
-                                    </Label>
-                                    <Input
-                                        id="all-tax"
-                                        type="number"
-                                        min={0}
-                                        max={100}
-                                        step="0.01"
-                                        value={allTax}
-                                        onChange={(event) =>
-                                            setAllTax(event.target.value)
-                                        }
-                                        className="mt-1 h-11 border-slate-300 bg-white text-slate-900"
-                                    />
-                                </div>
-                            </div>
-                            <DialogFooter>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    onClick={() => setAllLinesOpen(false)}
-                                >
-                                    Cancel
-                                </Button>
-                                <Button
-                                    type="button"
-                                    className="bg-blue-600 hover:bg-blue-700"
-                                    disabled={
-                                        allDiscount.trim() === '' &&
-                                        allTax.trim() === ''
-                                    }
-                                    onClick={applyAllLines}
-                                >
-                                    Apply to all lines
-                                </Button>
-                            </DialogFooter>
-                        </DialogContent>
-                    </Dialog>
 
-                    {importChips && (
-                        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <p className="text-xs font-medium text-slate-600">
-                                    Add in one click · {importChips.source}
+                            <div>
+                                <Label htmlFor="assigned_to">
+                                    Assigned Sales Executive
+                                </Label>
+                                <Select
+                                    value={
+                                        form.data.assigned_to === ''
+                                            ? undefined
+                                            : String(form.data.assigned_to)
+                                    }
+                                    onValueChange={(value) =>
+                                        form.setData(
+                                            'assigned_to',
+                                            Number(value),
+                                        )
+                                    }
+                                >
+                                    <SelectTrigger
+                                        id="assigned_to"
+                                        className="mt-1 h-11 border-slate-300"
+                                    >
+                                        <SelectValue placeholder="Select an executive" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {executives.map((executive) => (
+                                            <SelectItem
+                                                key={executive.id}
+                                                value={String(executive.id)}
+                                            >
+                                                {executive.name}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                                {errors.assigned_to && (
+                                    <p className="mt-1 text-sm text-red-600">
+                                        {errors.assigned_to}
+                                    </p>
+                                )}
+                            </div>
+                            <div>
+                                <Label htmlFor="currency">Currency</Label>
+                                <Select
+                                    value={currency}
+                                    onValueChange={(value) => {
+                                        setCurrency(value);
+                                        form.setData('currency', value);
+                                    }}
+                                >
+                                    <SelectTrigger
+                                        id="currency"
+                                        className="mt-1 h-11 border-slate-300"
+                                    >
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {CURRENCIES.map((code) => (
+                                            <SelectItem key={code} value={code}>
+                                                {code}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                                {errors.currency && (
+                                    <p className="mt-1 text-sm text-red-600">
+                                        {errors.currency}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                    </section>
+
+                    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                                    <span className="flex size-6 items-center justify-center rounded-full bg-blue-600 text-xs font-semibold text-white">
+                                        1
+                                    </span>
+                                    Customer
+                                </h2>
+                                <p className="text-sm text-slate-500">
+                                    Search a saved customer, or type a new one.
                                 </p>
-                                <div className="flex gap-1">
-                                    {importChips.lines.length > 1 && (
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            className="h-8 border-slate-300"
-                                            disabled={lineRoom <= 0}
-                                            onClick={() =>
-                                                addImported(importChips.lines)
-                                            }
-                                        >
-                                            Add all {importChips.lines.length}
-                                        </Button>
+                            </div>
+                        </div>
+
+                        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                            <div
+                                id="quotation-customer"
+                                className="scroll-mt-24 sm:col-span-2"
+                            >
+                                <CustomerSearchFields
+                                    selected={selectedCustomer}
+                                    typed={
+                                        form.data.new_customer ??
+                                        EMPTY_TYPED_CUSTOMER
+                                    }
+                                    onTypedChange={(values) =>
+                                        form.setData('new_customer', values)
+                                    }
+                                    typedErrors={Object.fromEntries(
+                                        Object.entries(errors)
+                                            .filter(([key]) =>
+                                                key.startsWith('new_customer.'),
+                                            )
+                                            .map(([key, value]) => [
+                                                key.slice(
+                                                    'new_customer.'.length,
+                                                ),
+                                                value,
+                                            ]),
                                     )}
+                                    canCreateCustomer={canCreateCustomer}
+                                    integrationEnabled={apiIntegrationEnabled}
+                                    onSelect={(customer) => {
+                                        setCustomerOptions((current) =>
+                                            current.some(
+                                                (existing) =>
+                                                    existing.id === customer.id,
+                                            )
+                                                ? current
+                                                : [...current, customer],
+                                        );
+                                        selectCustomer(customer);
+                                    }}
+                                    onClear={() => {
+                                        setSelectedCustomerId('');
+                                        form.setData('customer_id', '');
+                                    }}
+                                    onRequestCreate={() =>
+                                        setCustomerDialog(true)
+                                    }
+                                    invalid={Boolean(errors.customer_id)}
+                                    error={errors.customer_id}
+                                />
+                            </div>
+                        </div>
+                    </section>
+
+                    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <div className="flex flex-col gap-3">
+                            <div>
+                                <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                                    <span className="flex size-6 items-center justify-center rounded-full bg-blue-600 text-xs font-semibold text-white">
+                                        2
+                                    </span>
+                                    Items
+                                </h2>
+                                <p className="text-sm text-slate-500">
+                                    Type any item: a bottle, a pen, a machine, a
+                                    service. A new empty line appears as you
+                                    fill one.{' '}
+                                    <b className="font-semibold text-slate-700">
+                                        Add group
+                                    </b>{' '}
+                                    puts items under one heading, such as Phones
+                                    → MI phone, Redmi phone. Items from an
+                                    imported file wait below for one click.
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap gap-0.5">
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 gap-1.5 px-1.5 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                                    title="Add a product from the Items library, with its specs and sub-products"
+                                    onClick={() => {
+                                        setPickerGroup(null);
+                                        setItemPickerOpen(true);
+                                    }}
+                                    disabled={lineRoom <= 0}
+                                >
+                                    <Package className="size-4" />
+                                    New library item
+                                </Button>
+                                {canImportLines && (
                                     <Button
                                         type="button"
                                         variant="ghost"
                                         size="sm"
-                                        className="h-8 text-slate-600"
-                                        onClick={() => setImportChips(null)}
+                                        className="h-8 gap-1.5 px-1.5 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                                        title="Fill item lines from a CSV or Excel file, or rows copied from a spreadsheet"
+                                        onClick={() => setImportOpen(true)}
                                     >
-                                        Clear list
+                                        <FileSpreadsheet className="size-4" />
+                                        Import from file
                                     </Button>
-                                </div>
+                                )}
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 gap-1.5 px-1.5 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                                    title="A heading such as Phones, with items inside it, each with its own price"
+                                    onClick={addGroup}
+                                    disabled={groups.length >= 20}
+                                >
+                                    <Layers className="size-4" />
+                                    Add group
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 gap-1.5 px-1.5 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                                    title="Add the items of an earlier quotation"
+                                    onClick={() => {
+                                        setRepeatSearch('');
+                                        setRepeatSources(null);
+                                        setRepeatOpen(true);
+                                    }}
+                                    disabled={lineRoom <= 0}
+                                >
+                                    <History className="size-4" />
+                                    Repeat past items
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 gap-1.5 px-1.5 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                                    title="Set discount or GST on every line at once"
+                                    onClick={() => {
+                                        setAllDiscount('');
+                                        setAllTax('');
+                                        setAllLinesOpen(true);
+                                    }}
+                                    disabled={linesKept.length === 0}
+                                >
+                                    <SlidersHorizontal className="size-4" />
+                                    All lines
+                                </Button>
                             </div>
-                            {importChips.lines.length === 0 ? (
-                                <p className="mt-2 text-sm text-slate-600">
-                                    All {importChips.total} items from{' '}
-                                    {importChips.source} are on the quotation.
-                                </p>
-                            ) : (
-                                <div className="mt-2 flex flex-wrap gap-2">
-                                    {importChips.lines.map((line, index) => (
-                                        <button
-                                            key={`${line.name}-${index}`}
-                                            type="button"
-                                            disabled={lineRoom <= 0}
-                                            className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs text-slate-700 hover:border-blue-500 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                                            title={
-                                                line.line_type === 'catalog'
-                                                    ? 'Catalog item: the catalog price is used'
-                                                    : 'Custom line with the price from the file'
-                                            }
-                                            onClick={() => addImported([line])}
-                                        >
-                                            {line.quantity} × {line.name} ·{' '}
-                                            {money(
-                                                line.unit_price,
-                                                line.line_type === 'catalog'
-                                                    ? line.currency
-                                                    : currency,
-                                            )}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                            {lineRoom <= 0 && importChips.lines.length > 0 && (
-                                <p className="mt-2 text-xs text-amber-700">
-                                    The quotation already has {MAX_LINES} lines,
-                                    the most it can hold.
-                                </p>
-                            )}
                         </div>
-                    )}
-
-                    <ItemPicker
-                        open={itemPickerOpen}
-                        onOpenChange={setItemPickerOpen}
-                        title="Add an item"
-                        description="Its specs, included supply and optional extras come with it. Search by name, model or spec, e.g. power >= 3 kw."
-                        excludeId={null}
-                        withProducts={false}
-                        onPick={(hit) => addLibraryItem(hit.id)}
-                    />
-                    {itemPickError && (
-                        <p className="mt-3 text-sm text-red-600">
-                            {itemPickError}
-                        </p>
-                    )}
-
-                    {canImportLines && (
-                        <QuotationImportDialog
-                            open={importOpen}
-                            onOpenChange={setImportOpen}
-                            room={lineRoom}
-                            onReady={(lines, source) =>
-                                setImportChips({
-                                    source,
-                                    total: lines.length,
-                                    lines,
-                                })
-                            }
-                        />
-                    )}
-
-                    {groups.length > 0 && (
-                        <div className="mt-4 space-y-2 rounded-xl border border-blue-100 bg-blue-50/40 p-3">
-                            <p className="text-xs text-slate-600">
-                                A group prints as a heading with its lines under
-                                it and a subtotal. Choose each line&apos;s group
-                                on the line. Groups never change the total.
-                            </p>
-                            {groups.map((group, groupIndex) => {
-                                const count = form.data.items.filter(
-                                    (item) => item.group_key === group.key,
-                                ).length;
-                                const nameError =
-                                    errors[`groups.${groupIndex}.name`];
-
-                                return (
-                                    <div
-                                        key={group.key}
-                                        className="flex flex-wrap items-center gap-2"
-                                    >
+                        <Dialog open={repeatOpen} onOpenChange={setRepeatOpen}>
+                            <DialogContent className="max-w-2xl border-slate-200 bg-white text-slate-900">
+                                <DialogHeader>
+                                    <DialogTitle>
+                                        Repeat items from a past quotation
+                                    </DialogTitle>
+                                    <DialogDescription className="text-slate-600">
+                                        Adds its lines at the prices quoted
+                                        then; catalog lines take today&apos;s
+                                        catalog price. This customer&apos;s
+                                        quotations come first.
+                                    </DialogDescription>
+                                </DialogHeader>
+                                <Input
+                                    aria-label="Search past quotations"
+                                    placeholder="Number, title or customer"
+                                    value={repeatSearch}
+                                    onChange={(event) =>
+                                        setRepeatSearch(event.target.value)
+                                    }
+                                    className="h-10 border-slate-300 bg-white text-slate-900"
+                                />
+                                <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-200">
+                                    {repeatSources === null ? (
+                                        <p className="p-4 text-sm text-slate-500">
+                                            Loading…
+                                        </p>
+                                    ) : repeatSources.length === 0 ? (
+                                        <p className="p-4 text-sm text-slate-500">
+                                            No past quotations found.
+                                        </p>
+                                    ) : (
+                                        <ul className="divide-y divide-slate-100">
+                                            {repeatSources.map((source) => (
+                                                <li key={source.id}>
+                                                    <button
+                                                        type="button"
+                                                        disabled={repeatBusy}
+                                                        onClick={() =>
+                                                            void repeatFrom(
+                                                                source,
+                                                            )
+                                                        }
+                                                        className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-slate-50 disabled:opacity-60"
+                                                    >
+                                                        <span className="min-w-0">
+                                                            <span className="font-medium text-slate-900">
+                                                                {source.number}
+                                                            </span>
+                                                            {source.same_customer && (
+                                                                <span className="ml-2 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
+                                                                    This
+                                                                    customer
+                                                                </span>
+                                                            )}
+                                                            <span className="block truncate text-xs text-slate-500">
+                                                                {[
+                                                                    source.title,
+                                                                    source.customer,
+                                                                    formatDate(
+                                                                        source.issue_date,
+                                                                    ),
+                                                                    source.status_label,
+                                                                ]
+                                                                    .filter(
+                                                                        Boolean,
+                                                                    )
+                                                                    .join(
+                                                                        ' · ',
+                                                                    )}
+                                                            </span>
+                                                        </span>
+                                                        <span className="shrink-0 text-right text-xs text-slate-600">
+                                                            {source.line_count}{' '}
+                                                            {source.line_count ===
+                                                            1
+                                                                ? 'line'
+                                                                : 'lines'}
+                                                            <span className="block font-medium text-slate-900">
+                                                                {money(
+                                                                    source.total,
+                                                                    source.currency,
+                                                                )}
+                                                            </span>
+                                                        </span>
+                                                    </button>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                </div>
+                            </DialogContent>
+                        </Dialog>
+                        <Dialog
+                            open={allLinesOpen}
+                            onOpenChange={setAllLinesOpen}
+                        >
+                            <DialogContent className="border-slate-200 bg-white text-slate-900">
+                                <DialogHeader>
+                                    <DialogTitle>Set for all lines</DialogTitle>
+                                    <DialogDescription className="text-slate-600">
+                                        Leave a box empty to keep each line as
+                                        it is. Catalog and fixed-price lines
+                                        stay within their discount limit and
+                                        keep their own GST.
+                                    </DialogDescription>
+                                </DialogHeader>
+                                <div className="grid gap-4 sm:grid-cols-2">
+                                    <div>
+                                        <Label
+                                            htmlFor="all-discount"
+                                            className="text-slate-700"
+                                        >
+                                            Discount %
+                                        </Label>
                                         <Input
-                                            value={group.name}
-                                            maxLength={120}
-                                            aria-label={`Group ${groupIndex + 1} name`}
-                                            aria-invalid={Boolean(nameError)}
+                                            id="all-discount"
+                                            type="number"
+                                            min={0}
+                                            max={100}
+                                            step="0.01"
+                                            value={allDiscount}
                                             onChange={(event) =>
-                                                renameGroup(
-                                                    group.key,
+                                                setAllDiscount(
                                                     event.target.value,
                                                 )
                                             }
-                                            className="h-9 max-w-xs border-slate-300 bg-white"
+                                            className="mt-1 h-11 border-slate-300 bg-white text-slate-900"
                                         />
-                                        <span className="text-xs text-slate-500">
-                                            {count} line{count === 1 ? '' : 's'}{' '}
-                                            · subtotal{' '}
-                                            {money(
-                                                groupSubtotal(group.key),
-                                                currency,
-                                            )}
-                                            {count === 0 &&
-                                                ' · empty groups are not saved'}
-                                        </span>
-                                        <PictureControl
-                                            label={`group ${group.name || groupIndex + 1}`}
-                                            imageUrl={group.image_url ?? null}
-                                            error={
-                                                errors[
-                                                    `groups.${groupIndex}.image_id`
-                                                ]
+                                    </div>
+                                    <div>
+                                        <Label
+                                            htmlFor="all-tax"
+                                            className="text-slate-700"
+                                        >
+                                            GST %
+                                        </Label>
+                                        <Input
+                                            id="all-tax"
+                                            type="number"
+                                            min={0}
+                                            max={100}
+                                            step="0.01"
+                                            value={allTax}
+                                            onChange={(event) =>
+                                                setAllTax(event.target.value)
                                             }
-                                            onChange={(picture) =>
-                                                setGroupPicture(
-                                                    group.key,
-                                                    picture,
+                                            className="mt-1 h-11 border-slate-300 bg-white text-slate-900"
+                                        />
+                                    </div>
+                                </div>
+                                <DialogFooter>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => setAllLinesOpen(false)}
+                                    >
+                                        Cancel
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        className="bg-blue-600 hover:bg-blue-700"
+                                        disabled={
+                                            allDiscount.trim() === '' &&
+                                            allTax.trim() === ''
+                                        }
+                                        onClick={applyAllLines}
+                                    >
+                                        Apply to all lines
+                                    </Button>
+                                </DialogFooter>
+                            </DialogContent>
+                        </Dialog>
+
+                        {!importChips ? (
+                            canImportLines && (
+                                <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2">
+                                    <span className="text-xs font-medium text-slate-600">
+                                        Add in one click:
+                                    </span>
+                                    <span className="text-sm text-slate-500">
+                                        Import the customer&apos;s CSV or Excel
+                                        file and its items show up here.
+                                    </span>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-7 px-2 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                                        onClick={() => setImportOpen(true)}
+                                    >
+                                        <FileSpreadsheet className="size-4" />
+                                        Import from file
+                                    </Button>
+                                </div>
+                            )
+                        ) : (
+                            <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/40 p-3">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-medium text-slate-600">
+                                        Add in one click:{' '}
+                                        <span className="text-slate-900">
+                                            {importChips.source}
+                                        </span>
+                                        :
+                                    </span>
+                                    {importChips.lines.length === 0 ? (
+                                        <span className="text-sm text-slate-600">
+                                            All {importChips.total} items from
+                                            the file are on the quotation.
+                                        </span>
+                                    ) : (
+                                        importChips.lines.map((line, index) => (
+                                            <button
+                                                key={`${line.name}-${index}`}
+                                                type="button"
+                                                disabled={lineRoom <= 0}
+                                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white py-0.5 pr-3 pl-1 text-xs text-slate-700 hover:border-blue-500 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                                title={
+                                                    line.line_type === 'catalog'
+                                                        ? 'Catalog item: the catalog price is used'
+                                                        : line.line_type ===
+                                                            'item'
+                                                          ? 'Saved item: its specs and supply come with it'
+                                                          : 'Custom line with the price from the file'
+                                                }
+                                                onClick={() =>
+                                                    void addImported([line])
+                                                }
+                                            >
+                                                {line.picture ? (
+                                                    <img
+                                                        src={line.picture}
+                                                        alt=""
+                                                        className="size-5 rounded-full object-cover"
+                                                    />
+                                                ) : (
+                                                    <Plus className="ml-1 size-3.5" />
+                                                )}
+                                                {line.quantity} × {line.name} ·{' '}
+                                                {money(
+                                                    line.unit_price,
+                                                    line.line_type === 'catalog'
+                                                        ? line.currency
+                                                        : currency,
+                                                )}
+                                            </button>
+                                        ))
+                                    )}
+                                    {importChips.lines.length > 1 && (
+                                        <button
+                                            type="button"
+                                            disabled={lineRoom <= 0}
+                                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                                            onClick={() =>
+                                                void addImported(
+                                                    importChips.lines,
                                                 )
                                             }
-                                        />
-                                        <div className="ml-auto flex gap-1">
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="sm"
-                                                className="h-8 text-slate-600"
-                                                onClick={() =>
-                                                    ungroup(group.key)
-                                                }
-                                            >
-                                                Ungroup
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="sm"
-                                                className="h-8 text-red-600 hover:text-red-700"
-                                                onClick={() =>
-                                                    removeGroupWithLines(
+                                        >
+                                            <Plus className="size-3.5" />
+                                            Add all {importChips.lines.length}
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                                        onClick={() => setImportChips(null)}
+                                    >
+                                        <X className="size-3.5" />
+                                        Clear list
+                                    </button>
+                                </div>
+                                {lineRoom <= 0 &&
+                                    importChips.lines.length > 0 && (
+                                        <p className="mt-2 text-xs text-amber-700">
+                                            The quotation already has{' '}
+                                            {MAX_LINES} lines, the most it can
+                                            hold.
+                                        </p>
+                                    )}
+                            </div>
+                        )}
+
+                        <ItemPicker
+                            open={itemPickerOpen}
+                            onOpenChange={setItemPickerOpen}
+                            title={
+                                pickerGroup
+                                    ? `Add to "${groups.find((group) => group.key === pickerGroup)?.name || 'group'}" from the Items library`
+                                    : 'Add from the Items library'
+                            }
+                            description="Its specs, included supply and optional extras come with it. Search by name, model or spec, e.g. power >= 3 kw."
+                            footer={
+                                <p className="text-sm text-slate-600">
+                                    Not in the library yet?{' '}
+                                    <a
+                                        href="/sales-executive/items/create"
+                                        target="_blank"
+                                        rel="noopener"
+                                        className="font-medium text-blue-700 hover:underline"
+                                    >
+                                        Create a new library item
+                                    </a>{' '}
+                                    in a new tab, save it, then search for it
+                                    here.
+                                </p>
+                            }
+                            excludeId={null}
+                            withProducts={false}
+                            onPick={(hit) => addLibraryItem(hit.id)}
+                        />
+                        {itemPickError && (
+                            <p className="mt-3 text-sm text-red-600">
+                                {itemPickError}
+                            </p>
+                        )}
+
+                        {canImportLines && (
+                            <QuotationImportDialog
+                                open={importOpen}
+                                onOpenChange={setImportOpen}
+                                room={lineRoom}
+                                onReady={(lines, source, extras) => {
+                                    setImportChips({
+                                        source,
+                                        total: lines.length,
+                                        lines,
+                                    });
+                                    setLocalActivity((current) => [
+                                        {
+                                            id: -Date.now(),
+                                            text: `${lines.length} ${lines.length === 1 ? 'item' : 'items'} from ${source} ready to add in one click`,
+                                            by: null,
+                                            at: new Date().toISOString(),
+                                        },
+                                        ...current,
+                                    ]);
+
+                                    if (extras.customer) {
+                                        void useImportedCustomer(
+                                            extras.customer,
+                                        );
+                                    }
+
+                                    if (extras.requirement) {
+                                        form.setData(
+                                            'requirement_source',
+                                            'file',
+                                        );
+                                        void saveTypedRequirement(
+                                            extras.requirement,
+                                        );
+                                    }
+                                }}
+                            />
+                        )}
+
+                        {groups.length > 0 && (
+                            <div className="mt-4 space-y-2 rounded-xl border border-blue-100 bg-blue-50/40 p-3">
+                                <p className="text-xs text-slate-600">
+                                    A group prints as a heading with its lines
+                                    under it and a subtotal. Add item puts a new
+                                    line (name, qty, unit, price, discount)
+                                    straight into the group; Saved item adds one
+                                    from the Items library. A line's group can
+                                    also be changed on the line. Groups never
+                                    change the total.
+                                </p>
+                                {groups.map((group, groupIndex) => {
+                                    const count = form.data.items.filter(
+                                        (item) => item.group_key === group.key,
+                                    ).length;
+                                    const nameError =
+                                        errors[`groups.${groupIndex}.name`];
+
+                                    return (
+                                        <div
+                                            key={group.key}
+                                            className="flex flex-wrap items-center gap-2"
+                                        >
+                                            <Input
+                                                value={group.name}
+                                                maxLength={120}
+                                                aria-label={`Group ${groupIndex + 1} name`}
+                                                aria-invalid={Boolean(
+                                                    nameError,
+                                                )}
+                                                onChange={(event) =>
+                                                    renameGroup(
                                                         group.key,
-                                                        group.name,
+                                                        event.target.value,
                                                     )
                                                 }
-                                            >
-                                                Remove group and its lines
-                                            </Button>
+                                                className="h-9 max-w-xs border-slate-300 bg-white"
+                                            />
+                                            <span className="text-xs text-slate-500">
+                                                {count} line
+                                                {count === 1 ? '' : 's'} ·
+                                                subtotal{' '}
+                                                {money(
+                                                    groupSubtotal(group.key),
+                                                    currency,
+                                                )}
+                                                {count === 0 &&
+                                                    ' · empty groups are not saved'}
+                                            </span>
+                                            <PictureControl
+                                                label={`group ${group.name || groupIndex + 1}`}
+                                                imageUrl={
+                                                    group.image_url ?? null
+                                                }
+                                                error={
+                                                    errors[
+                                                        `groups.${groupIndex}.image_id`
+                                                    ]
+                                                }
+                                                onChange={(picture) =>
+                                                    setGroupPicture(
+                                                        group.key,
+                                                        picture,
+                                                    )
+                                                }
+                                            />
+                                            <div className="ml-auto flex flex-wrap gap-1">
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="h-8 gap-1.5 border-blue-200 bg-white text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                                                    aria-label={`Add item to ${group.name || `group ${groupIndex + 1}`}`}
+                                                    disabled={lineRoom <= 0}
+                                                    onClick={() =>
+                                                        addItemToGroup(
+                                                            group.key,
+                                                        )
+                                                    }
+                                                >
+                                                    <Plus className="size-4" />
+                                                    Add item
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-8 gap-1.5 text-slate-700"
+                                                    title="Add a product from the Items library to this group"
+                                                    disabled={lineRoom <= 0}
+                                                    onClick={() => {
+                                                        setPickerGroup(
+                                                            group.key,
+                                                        );
+                                                        setItemPickerOpen(true);
+                                                    }}
+                                                >
+                                                    <Package className="size-4" />
+                                                    Saved item
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-8 text-slate-600"
+                                                    onClick={() =>
+                                                        ungroup(group.key)
+                                                    }
+                                                >
+                                                    Ungroup
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-8 text-red-600 hover:text-red-700"
+                                                    onClick={() =>
+                                                        removeGroupWithLines(
+                                                            group.key,
+                                                            group.name,
+                                                        )
+                                                    }
+                                                >
+                                                    Remove group and its lines
+                                                </Button>
+                                            </div>
+                                            {nameError && (
+                                                <p className="w-full text-sm text-red-600">
+                                                    {nameError}
+                                                </p>
+                                            )}
                                         </div>
-                                        {nameError && (
-                                            <p className="w-full text-sm text-red-600">
-                                                {nameError}
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {canCompare && (
+                            <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+                                <Checkbox
+                                    checked={form.data.show_comparison ?? false}
+                                    onCheckedChange={(value) =>
+                                        form.setData(
+                                            'show_comparison',
+                                            value === true,
+                                        )
+                                    }
+                                />
+                                Add comparison table
+                                <span className="text-xs text-slate-500">
+                                    Items of one category side by side, after
+                                    the specifications; differences are marked.
+                                </span>
+                            </label>
+                        )}
+
+                        {form.data.items.length >= 50 && (
+                            <p className="mt-3 text-sm text-slate-500">
+                                A quotation holds at most 50 lines.
+                            </p>
+                        )}
+
+                        <div id="quotation-lines" className="mt-4 space-y-3">
+                            {form.data.items
+                                .map((item, index) => {
+                                    const product =
+                                        item.product_id === ''
+                                            ? undefined
+                                            : productMap.get(
+                                                  Number(item.product_id),
+                                              );
+                                    const cap = Math.min(
+                                        maxDiscountPercent,
+                                        Number(product?.max_discount_percent) ||
+                                            maxDiscountPercent,
+                                    );
+
+                                    if (item.line_type === 'item') {
+                                        return (
+                                            <ItemLineCard
+                                                key={index}
+                                                index={index}
+                                                item={item}
+                                                currency={currency}
+                                                errors={errors}
+                                                canRemove={
+                                                    form.data.items.length > 1
+                                                }
+                                                money={money}
+                                                onChange={(patch) =>
+                                                    setItem(index, patch)
+                                                }
+                                                onRemove={() =>
+                                                    removeItem(index)
+                                                }
+                                                footerExtra={
+                                                    <>
+                                                        {groupPicker(
+                                                            index,
+                                                            item,
+                                                        )}
+                                                        {linePicture(
+                                                            index,
+                                                            item,
+                                                        )}
+                                                        {lineTools(index, item)}
+                                                    </>
+                                                }
+                                            />
+                                        );
+                                    }
+
+                                    if (item.line_type === 'custom') {
+                                        return (
+                                            <CustomLineFields
+                                                key={index}
+                                                index={index}
+                                                item={item}
+                                                currency={currency}
+                                                errors={errors}
+                                                canRemove={
+                                                    form.data.items.length > 1
+                                                }
+                                                onChange={(patch) =>
+                                                    setItem(index, patch)
+                                                }
+                                                onRemove={() =>
+                                                    removeItem(index)
+                                                }
+                                                onPickSuggestion={(pick) =>
+                                                    void pickLineSuggestion(
+                                                        index,
+                                                        pick,
+                                                    )
+                                                }
+                                                footerExtra={
+                                                    <>
+                                                        {priceHint(index, item)}
+                                                        {groupPicker(
+                                                            index,
+                                                            item,
+                                                        )}
+                                                        {linePicture(
+                                                            index,
+                                                            item,
+                                                        )}
+                                                        {lineTools(index, item)}
+                                                    </>
+                                                }
+                                            />
+                                        );
+                                    }
+
+                                    return (
+                                        <div
+                                            key={index}
+                                            className="rounded-xl border border-slate-200 p-3"
+                                        >
+                                            <div className="grid gap-3 sm:grid-cols-[2.2fr_0.8fr_0.8fr]">
+                                                <div>
+                                                    <Label
+                                                        htmlFor={`product-${index}`}
+                                                    >
+                                                        Product / service
+                                                    </Label>
+                                                    <SearchPicker
+                                                        id={`product-${index}`}
+                                                        placeholder="Search by name, code, category or description"
+                                                        selectedLabel={
+                                                            product
+                                                                ? `${product.name}${product.sku ? ` (${product.sku})` : ''}`
+                                                                : ''
+                                                        }
+                                                        endpoint="/sales-executive/products/search"
+                                                        initialItem={product}
+                                                        mapItem={(row) => {
+                                                            const option =
+                                                                row as QuotationProduct;
+
+                                                            return {
+                                                                id: option.id,
+                                                                label: `${option.name}${option.sku ? ` (${option.sku})` : ''}`,
+                                                                description: `${money(Number(option.unit_price), option.currency || 'USD')} | tax ${Number(option.tax_rate)}%${option.category ? ` | ${option.category}` : ''}`,
+                                                            };
+                                                        }}
+                                                        onSelect={(row) => {
+                                                            const option =
+                                                                row as QuotationProduct;
+                                                            const max =
+                                                                Math.min(
+                                                                    maxDiscountPercent,
+                                                                    Number(
+                                                                        option.max_discount_percent,
+                                                                    ) ||
+                                                                        maxDiscountPercent,
+                                                                );
+
+                                                            setProductOptions(
+                                                                (current) =>
+                                                                    current.some(
+                                                                        (
+                                                                            existing,
+                                                                        ) =>
+                                                                            existing.id ===
+                                                                            option.id,
+                                                                    )
+                                                                        ? current
+                                                                        : [
+                                                                              ...current,
+                                                                              option,
+                                                                          ],
+                                                            );
+
+                                                            setItem(index, {
+                                                                product_id:
+                                                                    option.id,
+                                                                discount_percent:
+                                                                    Math.min(
+                                                                        Number(
+                                                                            item.discount_percent,
+                                                                        ) || 0,
+                                                                        max,
+                                                                    ),
+                                                            });
+                                                        }}
+                                                        onClear={() =>
+                                                            setItem(index, {
+                                                                product_id: '',
+                                                            })
+                                                        }
+                                                        invalid={Boolean(
+                                                            errors[
+                                                                `items.${index}.product_id`
+                                                            ],
+                                                        )}
+                                                    />
+                                                    {errors[
+                                                        `items.${index}.product_id`
+                                                    ] && (
+                                                        <p className="mt-1 text-sm text-red-600">
+                                                            {
+                                                                errors[
+                                                                    `items.${index}.product_id`
+                                                                ]
+                                                            }
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                <div>
+                                                    <Label
+                                                        htmlFor={`quantity-${index}`}
+                                                    >
+                                                        Quantity
+                                                    </Label>
+                                                    <Input
+                                                        id={`quantity-${index}`}
+                                                        type="number"
+                                                        min={1}
+                                                        max={100000}
+                                                        value={item.quantity}
+                                                        onChange={(event) =>
+                                                            setItem(index, {
+                                                                quantity:
+                                                                    event.target
+                                                                        .value,
+                                                            })
+                                                        }
+                                                        className="mt-1 h-11 border-slate-300"
+                                                    />
+                                                    {errors[
+                                                        `items.${index}.quantity`
+                                                    ] && (
+                                                        <p className="mt-1 text-sm text-red-600">
+                                                            {
+                                                                errors[
+                                                                    `items.${index}.quantity`
+                                                                ]
+                                                            }
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                <div>
+                                                    <Label
+                                                        htmlFor={`discount-${index}`}
+                                                    >
+                                                        Discount %
+                                                    </Label>
+                                                    <Input
+                                                        id={`discount-${index}`}
+                                                        type="number"
+                                                        min={0}
+                                                        max={cap}
+                                                        step="0.01"
+                                                        value={
+                                                            item.discount_percent
+                                                        }
+                                                        onChange={(event) =>
+                                                            setItem(index, {
+                                                                discount_percent:
+                                                                    event.target
+                                                                        .value,
+                                                            })
+                                                        }
+                                                        className="mt-1 h-11 border-slate-300"
+                                                    />
+                                                    {errors[
+                                                        `items.${index}.discount_percent`
+                                                    ] && (
+                                                        <p className="mt-1 text-sm text-red-600">
+                                                            {
+                                                                errors[
+                                                                    `items.${index}.discount_percent`
+                                                                ]
+                                                            }
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {product && (
+                                                <div className="mt-3 rounded-lg bg-slate-50 p-2 text-xs text-slate-500">
+                                                    {product.description && (
+                                                        <p>
+                                                            {
+                                                                product.description
+                                                            }
+                                                        </p>
+                                                    )}
+                                                    {product.specifications && (
+                                                        <p className="mt-1">
+                                                            Specs:{' '}
+                                                            {
+                                                                product.specifications
+                                                            }
+                                                        </p>
+                                                    )}
+                                                    <p className="mt-1">
+                                                        {money(
+                                                            Number(
+                                                                product.unit_price,
+                                                            ),
+                                                            product.currency ||
+                                                                'USD',
+                                                        )}{' '}
+                                                        per{' '}
+                                                        {product.unit ?? 'unit'}{' '}
+                                                        | tax{' '}
+                                                        {Number(
+                                                            product.tax_rate,
+                                                        )}
+                                                        % | max discount {cap}%
+                                                    </p>
+                                                    {(
+                                                        product.currency ||
+                                                        'USD'
+                                                    ).toUpperCase() !==
+                                                        currency.toUpperCase() && (
+                                                        <p className="mt-1 font-medium text-red-700">
+                                                            Priced in{' '}
+                                                            {(
+                                                                product.currency ||
+                                                                'USD'
+                                                            ).toUpperCase()}
+                                                            , but this quotation
+                                                            is in{' '}
+                                                            {currency.toUpperCase()}
+                                                            . Change the
+                                                            quotation currency
+                                                            or pick another
+                                                            product: one
+                                                            currency per
+                                                            quotation.
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                                                <span>
+                                                    Line total:{' '}
+                                                    {money(
+                                                        lineTotal(
+                                                            item,
+                                                            product,
+                                                            maxDiscountPercent,
+                                                        ),
+                                                        currency,
+                                                    )}
+                                                </span>
+                                                {groupPicker(index, item)}
+                                                {linePicture(index, item)}
+                                                {lineTools(index, item)}
+                                                {form.data.items.length > 1 && (
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="h-7 text-red-600 hover:text-red-700"
+                                                        onClick={() =>
+                                                            removeItem(index)
+                                                        }
+                                                    >
+                                                        <Trash2 className="size-3.5" />
+                                                        Remove
+                                                    </Button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })
+                                .concat(
+                                    showGhostLine
+                                        ? [
+                                              <CustomLineFields
+                                                  key={form.data.items.length}
+                                                  index={form.data.items.length}
+                                                  item={GHOST_LINE}
+                                                  currency={currency}
+                                                  errors={{}}
+                                                  canRemove={false}
+                                                  ghost
+                                                  onChange={(patch) =>
+                                                      form.setData('items', [
+                                                          ...form.data.items,
+                                                          {
+                                                              ...emptyCustomItem(),
+                                                              ...patch,
+                                                          },
+                                                      ])
+                                                  }
+                                                  onRemove={() => undefined}
+                                                  onPickSuggestion={(pick) =>
+                                                      void pickLineSuggestion(
+                                                          form.data.items
+                                                              .length,
+                                                          pick,
+                                                      )
+                                                  }
+                                              />,
+                                          ]
+                                        : [],
+                                )}
+                        </div>
+                        <datalist id="quotation-units">
+                            {[
+                                'nos',
+                                'pcs',
+                                'set',
+                                'kg',
+                                'm',
+                                'sq m',
+                                'hours',
+                                'days',
+                                'visit',
+                                'lot',
+                                'job',
+                            ].map((unit) => (
+                                <option key={unit} value={unit} />
+                            ))}
+                        </datalist>
+                    </section>
+
+                    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <div className="flex items-center justify-between gap-2">
+                            <div>
+                                <h2 className="text-base font-semibold text-slate-900">
+                                    Freight and other charges
+                                </h2>
+                                <p className="text-sm text-slate-500">
+                                    Optional: freight, packing, installation,
+                                    insurance.
+                                </p>
+                            </div>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="border-slate-300"
+                                onClick={addCharge}
+                                disabled={
+                                    form.data.additional_charges.length >= 20
+                                }
+                            >
+                                <Plus className="size-4" />
+                                Add charge
+                            </Button>
+                        </div>
+
+                        {form.data.additional_charges.length === 0 ? (
+                            <p className="mt-3 text-sm text-slate-500">
+                                No additional charges added.
+                            </p>
+                        ) : (
+                            <div className="mt-4 space-y-3">
+                                {form.data.additional_charges.map(
+                                    (charge, index) => (
+                                        <div
+                                            key={index}
+                                            className="rounded-xl border border-slate-200 p-3"
+                                        >
+                                            <div className="grid gap-3 sm:grid-cols-2">
+                                                <div>
+                                                    <Label
+                                                        htmlFor={`charge-name-${index}`}
+                                                    >
+                                                        Charge name
+                                                    </Label>
+                                                    <Input
+                                                        id={`charge-name-${index}`}
+                                                        value={charge.name}
+                                                        onChange={(event) =>
+                                                            updateCharge(
+                                                                index,
+                                                                {
+                                                                    name: event
+                                                                        .target
+                                                                        .value,
+                                                                },
+                                                            )
+                                                        }
+                                                        className="mt-1 h-11 border-slate-300"
+                                                        placeholder="e.g. Installation"
+                                                    />
+                                                    {errors[
+                                                        `additional_charges.${index}.name`
+                                                    ] && (
+                                                        <p className="mt-1 text-sm text-red-600">
+                                                            {
+                                                                errors[
+                                                                    `additional_charges.${index}.name`
+                                                                ]
+                                                            }
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                <div>
+                                                    <Label
+                                                        htmlFor={`charge-amount-${index}`}
+                                                    >
+                                                        Amount
+                                                    </Label>
+                                                    <Input
+                                                        id={`charge-amount-${index}`}
+                                                        type="number"
+                                                        min={0}
+                                                        step="0.01"
+                                                        value={charge.amount}
+                                                        onChange={(event) =>
+                                                            updateCharge(
+                                                                index,
+                                                                {
+                                                                    amount: event
+                                                                        .target
+                                                                        .value,
+                                                                },
+                                                            )
+                                                        }
+                                                        className="mt-1 h-11 border-slate-300"
+                                                    />
+                                                    {errors[
+                                                        `additional_charges.${index}.amount`
+                                                    ] && (
+                                                        <p className="mt-1 text-sm text-red-600">
+                                                            {
+                                                                errors[
+                                                                    `additional_charges.${index}.amount`
+                                                                ]
+                                                            }
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                <div className="sm:col-span-2">
+                                                    <Label
+                                                        htmlFor={`charge-description-${index}`}
+                                                    >
+                                                        Description (optional)
+                                                    </Label>
+                                                    <Input
+                                                        id={`charge-description-${index}`}
+                                                        value={
+                                                            charge.description
+                                                        }
+                                                        onChange={(event) =>
+                                                            updateCharge(
+                                                                index,
+                                                                {
+                                                                    description:
+                                                                        event
+                                                                            .target
+                                                                            .value,
+                                                                },
+                                                            )
+                                                        }
+                                                        className="mt-1 h-11 border-slate-300"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <Label
+                                                        htmlFor={`charge-tax-${index}`}
+                                                    >
+                                                        Tax treatment
+                                                    </Label>
+                                                    <Select
+                                                        value={
+                                                            charge.tax_treatment
+                                                        }
+                                                        onValueChange={(
+                                                            value:
+                                                                | 'non_taxable'
+                                                                | 'taxable',
+                                                        ) =>
+                                                            updateCharge(
+                                                                index,
+                                                                {
+                                                                    tax_treatment:
+                                                                        value,
+                                                                },
+                                                            )
+                                                        }
+                                                    >
+                                                        <SelectTrigger
+                                                            id={`charge-tax-${index}`}
+                                                            className="mt-1 h-11 border-slate-300"
+                                                        >
+                                                            <SelectValue />
+                                                        </SelectTrigger>
+                                                        <SelectContent>
+                                                            <SelectItem value="non_taxable">
+                                                                Non-taxable
+                                                            </SelectItem>
+                                                            <SelectItem value="taxable">
+                                                                Taxable
+                                                            </SelectItem>
+                                                        </SelectContent>
+                                                    </Select>
+                                                </div>
+                                                <div>
+                                                    <Label
+                                                        htmlFor={`charge-rate-${index}`}
+                                                    >
+                                                        Tax rate %
+                                                    </Label>
+                                                    <Input
+                                                        id={`charge-rate-${index}`}
+                                                        type="number"
+                                                        min={0}
+                                                        max={100}
+                                                        step="0.01"
+                                                        disabled={
+                                                            charge.tax_treatment ===
+                                                            'non_taxable'
+                                                        }
+                                                        value={charge.tax_rate}
+                                                        onChange={(event) =>
+                                                            updateCharge(
+                                                                index,
+                                                                {
+                                                                    tax_rate:
+                                                                        event
+                                                                            .target
+                                                                            .value,
+                                                                },
+                                                            )
+                                                        }
+                                                        className="mt-1 h-11 border-slate-300"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="mt-2 flex justify-end">
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-7 text-red-600 hover:text-red-700"
+                                                    onClick={() =>
+                                                        removeCharge(index)
+                                                    }
+                                                >
+                                                    <Trash2 className="size-3.5" />
+                                                    Remove
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    ),
+                                )}
+                            </div>
+                        )}
+                    </section>
+
+                    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                                <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                                    <span className="flex size-6 items-center justify-center rounded-full bg-blue-600 text-xs font-semibold text-white">
+                                        3
+                                    </span>
+                                    Terms
+                                </h2>
+                                <p className="text-sm text-slate-500">
+                                    Your default terms. Change them for this
+                                    quotation if needed.
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                                    aria-expanded={termsEditing}
+                                    onClick={() =>
+                                        setTermsOpen((open) => !open)
+                                    }
+                                >
+                                    <PenLine className="size-4" />
+                                    {termsEditing ? 'Done' : 'Change'}
+                                </Button>
+                                {termsEditing && canSaveDefaultTerms && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        className="border-slate-300"
+                                        onClick={() => setTermsDialog(true)}
+                                    >
+                                        Save as my default
+                                    </Button>
+                                )}
+                            </div>
+                        </div>
+                        <Dialog
+                            open={termsDialog}
+                            onOpenChange={setTermsDialog}
+                        >
+                            <DialogContent className="border-slate-200 bg-white text-slate-900">
+                                <DialogHeader>
+                                    <DialogTitle>
+                                        Save these terms as your default?
+                                    </DialogTitle>
+                                    <DialogDescription className="text-slate-600">
+                                        Every new quotation will start with
+                                        these payment, delivery and warranty
+                                        terms and this validity. It changes your
+                                        quotation profile; quotations you
+                                        already made keep their own terms.
+                                    </DialogDescription>
+                                </DialogHeader>
+                                <DialogFooter>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => setTermsDialog(false)}
+                                    >
+                                        Cancel
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        disabled={savingTerms}
+                                        className="bg-blue-600 hover:bg-blue-700"
+                                        onClick={() => void saveDefaultTerms()}
+                                    >
+                                        {savingTerms
+                                            ? 'Saving…'
+                                            : 'Save as default'}
+                                    </Button>
+                                </DialogFooter>
+                            </DialogContent>
+                        </Dialog>
+                        {termsEditing ? (
+                            <>
+                                <div
+                                    id="quotation-dates"
+                                    className="mt-4 grid scroll-mt-24 gap-4 sm:grid-cols-2"
+                                >
+                                    <div>
+                                        <Label htmlFor="issue_date">
+                                            Issue date
+                                        </Label>
+                                        <Input
+                                            id="issue_date"
+                                            type="date"
+                                            value={form.data.issue_date}
+                                            onChange={(event) => {
+                                                const nextIssue =
+                                                    event.target.value;
+                                                // Keep the same validity period when the issue date moves.
+                                                const days = daysBetween(
+                                                    form.data.issue_date,
+                                                    form.data.valid_until,
+                                                );
+                                                form.setData((data) => ({
+                                                    ...data,
+                                                    issue_date: nextIssue,
+                                                    valid_until:
+                                                        days !== null &&
+                                                        days >= 1 &&
+                                                        nextIssue
+                                                            ? addDays(
+                                                                  nextIssue,
+                                                                  days,
+                                                              )
+                                                            : data.valid_until,
+                                                }));
+                                            }}
+                                            className="mt-1 h-11 border-slate-300"
+                                            aria-invalid={Boolean(
+                                                errors.issue_date,
+                                            )}
+                                        />
+                                        {errors.issue_date && (
+                                            <p className="mt-1 text-sm text-red-600">
+                                                {errors.issue_date}
                                             </p>
                                         )}
                                     </div>
-                                );
-                            })}
-                        </div>
-                    )}
+                                    <div>
+                                        <Label htmlFor="valid_until">
+                                            Valid until (optional)
+                                        </Label>
+                                        <Input
+                                            id="valid_until"
+                                            type="date"
+                                            value={form.data.valid_until}
+                                            onChange={(event) =>
+                                                form.setData(
+                                                    'valid_until',
+                                                    event.target.value,
+                                                )
+                                            }
+                                            className="mt-1 h-11 border-slate-300"
+                                            aria-invalid={Boolean(
+                                                errors.valid_until,
+                                            )}
+                                        />
+                                        {errors.valid_until && (
+                                            <p className="mt-1 text-sm text-red-600">
+                                                {errors.valid_until}
+                                            </p>
+                                        )}
+                                    </div>
+                                    <ValidityField
+                                        issueDate={form.data.issue_date}
+                                        validUntil={form.data.valid_until}
+                                        onChange={(value) =>
+                                            form.setData('valid_until', value)
+                                        }
+                                    />
+                                </div>
+                                <div className="mt-4 grid gap-4">
+                                    <TextArea
+                                        id="payment_terms"
+                                        label="Payment terms"
+                                        value={form.data.payment_terms}
+                                        onChange={(value) =>
+                                            form.setData('payment_terms', value)
+                                        }
+                                        error={errors.payment_terms}
+                                        presets={PAYMENT_PRESETS}
+                                        placeholder="e.g. 50% advance, balance before dispatch"
+                                    />
+                                    <TextArea
+                                        id="delivery_terms"
+                                        label="Delivery terms"
+                                        value={form.data.delivery_terms}
+                                        onChange={(value) =>
+                                            form.setData(
+                                                'delivery_terms',
+                                                value,
+                                            )
+                                        }
+                                        error={errors.delivery_terms}
+                                        presets={DELIVERY_PRESETS}
+                                        placeholder="e.g. 4-6 weeks from purchase order"
+                                    />
+                                    <TextArea
+                                        id="warranty_terms"
+                                        label="Warranty terms"
+                                        value={form.data.warranty_terms}
+                                        onChange={(value) =>
+                                            form.setData(
+                                                'warranty_terms',
+                                                value,
+                                            )
+                                        }
+                                        error={errors.warranty_terms}
+                                        presets={WARRANTY_PRESETS}
+                                        placeholder="e.g. 12 months against manufacturing defects"
+                                    />
+                                    <TextArea
+                                        id="notes"
+                                        label="Notes"
+                                        value={form.data.notes}
+                                        onChange={(value) =>
+                                            form.setData('notes', value)
+                                        }
+                                        error={errors.notes}
+                                        placeholder="Internal notes or a short message for the customer"
+                                    />
+                                    <TextArea
+                                        id="terms"
+                                        label="Other terms & conditions"
+                                        value={form.data.terms}
+                                        onChange={(value) =>
+                                            form.setData('terms', value)
+                                        }
+                                        error={errors.terms}
+                                        placeholder="Additional conditions"
+                                    />
+                                </div>
+                            </>
+                        ) : (
+                            <dl
+                                id="quotation-dates"
+                                className="mt-4 grid scroll-mt-24 gap-x-6 gap-y-2 text-sm sm:grid-cols-[8rem_1fr]"
+                            >
+                                {termsSummary(form.data).map(
+                                    ([label, value]) => (
+                                        <div key={label} className="contents">
+                                            <dt className="text-slate-500">
+                                                {label}
+                                            </dt>
+                                            <dd className="whitespace-pre-line text-slate-900">
+                                                {value || (
+                                                    <span className="text-slate-400">
+                                                        Not set
+                                                    </span>
+                                                )}
+                                            </dd>
+                                        </div>
+                                    ),
+                                )}
+                            </dl>
+                        )}
+                    </section>
 
                     {from && shownFrom && (
-                        <div
+                        <section
                             id="quotation-from"
-                            className="mt-3 scroll-mt-24 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                            className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
                         >
-                            <p className="font-medium text-slate-800">
-                                From: {shownFrom.name || 'No name set'}
-                                {shownFrom.designation
-                                    ? ` · ${shownFrom.designation}`
-                                    : ''}
-                                {fromEditedHere && (
-                                    <span className="ml-2 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-normal text-amber-800">
-                                        Edited for this quotation
-                                    </span>
-                                )}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                                {[
-                                    shownFrom.company_name,
-                                    shownFrom.email,
-                                    shownFrom.phone,
-                                ]
-                                    .filter(Boolean)
-                                    .join(' · ')}{' '}
-                                ·{' '}
-                                <Link
-                                    href="/sales-executive/quotation-profile"
-                                    className="text-blue-700 underline"
-                                >
-                                    Quotation profile
-                                </Link>
-                                {from.editable && (
-                                    <>
-                                        {' '}
-                                        ·{' '}
-                                        <button
-                                            type="button"
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                                <div>
+                                    <h2 className="text-base font-semibold text-slate-900">
+                                        From and signature
+                                    </h2>
+                                    <p className="text-sm text-slate-500">
+                                        From My Profile. Change your saved
+                                        profile in{' '}
+                                        <Link
+                                            href="/sales-executive/quotation-profile"
                                             className="text-blue-700 underline"
-                                            onClick={() =>
-                                                setFromDialogOpen(true)
-                                            }
                                         >
-                                            Edit for this quotation
-                                        </button>
-                                    </>
-                                )}
-                            </p>
+                                            Quotation profile
+                                        </Link>
+                                        .
+                                    </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                                    <ToggleSwitch
+                                        label="Hide all images"
+                                        checked={form.data.hide_images ?? false}
+                                        disabled={!hasPictures}
+                                        title={
+                                            hasPictures
+                                                ? 'Keeps the pictures, but leaves them out of the preview, print, PDF and link.'
+                                                : 'No pictures on this quotation yet.'
+                                        }
+                                        onChange={(value) =>
+                                            form.setData('hide_images', value)
+                                        }
+                                    />
+                                    {sectionShown(
+                                        activeLayout,
+                                        'signature',
+                                    ) && (
+                                        <ToggleSwitch
+                                            label="Print signature"
+                                            checked={
+                                                Boolean(
+                                                    from.profile_signature_url,
+                                                ) &&
+                                                (form.data.signature_on ?? true)
+                                            }
+                                            disabled={
+                                                !from.profile_signature_url
+                                            }
+                                            title={
+                                                from.profile_signature_url
+                                                    ? undefined
+                                                    : 'Add a signature image in your quotation profile first.'
+                                            }
+                                            onChange={(value) =>
+                                                form.setData(
+                                                    'signature_on',
+                                                    value,
+                                                )
+                                            }
+                                        />
+                                    )}
+                                    {from.editable && (
+                                        <ToggleSwitch
+                                            label="Edit for this quotation"
+                                            checked={fromEditedHere}
+                                            onChange={(value) => {
+                                                if (value) {
+                                                    setFromDialogOpen(true);
+
+                                                    return;
+                                                }
+
+                                                form.setData((data) => ({
+                                                    ...data,
+                                                    from_details: null,
+                                                    from_reset: true,
+                                                }));
+                                            }}
+                                        />
+                                    )}
+                                </div>
+                            </div>
+                            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm">
+                                <div className="flex min-w-0 items-center gap-3">
+                                    <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-semibold text-white">
+                                        {initialsOf(shownFrom.name)}
+                                    </span>
+                                    <div className="min-w-0">
+                                        <p className="font-medium text-slate-900">
+                                            {shownFrom.name || 'No name set'}
+                                            {shownFrom.designation
+                                                ? ` · ${shownFrom.designation}`
+                                                : ''}
+                                            {fromEditedHere && (
+                                                <button
+                                                    type="button"
+                                                    className="ml-2 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-normal text-amber-800 hover:bg-amber-100"
+                                                    onClick={() =>
+                                                        setFromDialogOpen(true)
+                                                    }
+                                                >
+                                                    Edited for this quotation
+                                                </button>
+                                            )}
+                                        </p>
+                                        <p className="truncate text-xs text-slate-500">
+                                            {[
+                                                shownFrom.company_name,
+                                                shownFrom.email,
+                                                shownFrom.phone,
+                                            ]
+                                                .filter(Boolean)
+                                                .join(' · ')}
+                                        </p>
+                                    </div>
+                                </div>
+                                {sectionShown(activeLayout, 'signature') &&
+                                    (from.profile_signature_url &&
+                                    (form.data.signature_on ?? true) ? (
+                                        <img
+                                            src={from.profile_signature_url}
+                                            alt="Your signature"
+                                            className="h-9 max-w-40 object-contain"
+                                        />
+                                    ) : (
+                                        <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs text-slate-600">
+                                            {from.profile_signature_url
+                                                ? 'Signature off: name prints instead'
+                                                : 'No signature image: name prints instead'}
+                                        </span>
+                                    ))}
+                            </div>
                             {fromDialogOpen && (
                                 <FromDetailsDialog
                                     open
@@ -3257,879 +4913,216 @@ export function QuotationForm({
                                     }}
                                 />
                             )}
-                            {sectionShown(activeLayout, 'signature') &&
-                                (from.profile_signature_url ? (
-                                    <label className="mt-2 flex items-center gap-2 text-slate-700">
-                                        <Checkbox
-                                            checked={
-                                                form.data.signature_on ?? true
-                                            }
-                                            onCheckedChange={(value) =>
-                                                form.setData(
-                                                    'signature_on',
-                                                    value === true,
-                                                )
-                                            }
-                                        />
-                                        Print signature
-                                    </label>
-                                ) : (
-                                    <p className="mt-2 inline-block rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs text-slate-600">
-                                        No signature image: name prints instead
-                                    </p>
-                                ))}
-                        </div>
+                        </section>
                     )}
 
-                    {hasPictures && (
-                        <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
-                            <Checkbox
-                                checked={form.data.hide_images ?? false}
-                                onCheckedChange={(value) =>
-                                    form.setData('hide_images', value === true)
-                                }
-                            />
-                            Hide all pictures
-                            <span className="text-xs text-slate-500">
-                                Keeps them, but leaves them out of the preview,
-                                print, PDF and link.
-                            </span>
-                        </label>
-                    )}
+                    <QuotationChecks checks={checks} onJump={jumpTo} />
+                </div>
 
-                    {canCompare && (
-                        <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
-                            <Checkbox
-                                checked={form.data.show_comparison ?? false}
-                                onCheckedChange={(value) =>
-                                    form.setData(
-                                        'show_comparison',
-                                        value === true,
-                                    )
-                                }
-                            />
-                            Add comparison table
-                            <span className="text-xs text-slate-500">
-                                Items of one category side by side, after the
-                                specifications; differences are marked.
-                            </span>
-                        </label>
+                {/* The preview follows the page on wide screens, so the
+                    lines being added or removed stay in view. */}
+                <aside className="space-y-4 xl:sticky xl:top-20 xl:max-h-[calc(100vh-6rem)] xl:overflow-y-auto xl:overscroll-contain xl:pr-1 xl:pb-2">
+                    {company && (
+                        <QuotationPreviewCard
+                            quotation={previewData}
+                            company={company}
+                            onHandEdit={() => void editOnPage()}
+                            handEditBusy={handBusy}
+                        />
                     )}
+                    <RequirementPanel
+                        text={form.data.requirement_text ?? ''}
+                        source={form.data.requirement_source || null}
+                        lead={leadInfo ?? startLead}
+                        points={requirementPoints}
+                        lines={requirementLines}
+                        lineLabel={lineLabel}
+                        busy={requirementBusy}
+                        onPaste={() => setPasteOpen(true)}
+                        onSaveText={(text) => void saveTypedRequirement(text)}
+                        onAddPoint={(point) => void addPointLine(point)}
+                        onJumpToLine={jumpToLine}
+                    />
 
-                    {productOptions.length === 0 ? (
-                        <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700">
-                            This department has no active catalog items. Use Add
-                            custom line to type what you are quoting.
+                    <section
+                        id="quotation-actions"
+                        className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+                    >
+                        <h2 className="text-base font-semibold text-slate-900">
+                            Summary and actions
+                        </h2>
+                        <p className="text-sm text-slate-500">
+                            Server recalculates every price, discount and tax on
+                            save.
                         </p>
-                    ) : null}
-
-                    {form.data.items.length >= 50 && (
-                        <p className="mt-3 text-sm text-slate-500">
-                            A quotation holds at most 50 lines.
-                        </p>
-                    )}
-
-                    <div id="quotation-lines" className="mt-4 space-y-3">
-                        {form.data.items.map((item, index) => {
-                            const product =
-                                item.product_id === ''
-                                    ? undefined
-                                    : productMap.get(Number(item.product_id));
-                            const cap = Math.min(
-                                maxDiscountPercent,
-                                Number(product?.max_discount_percent) ||
-                                    maxDiscountPercent,
-                            );
-
-                            if (item.line_type === 'item') {
-                                return (
-                                    <ItemLineCard
-                                        key={index}
-                                        index={index}
-                                        item={item}
-                                        currency={currency}
-                                        errors={errors}
-                                        canRemove={form.data.items.length > 1}
-                                        money={money}
-                                        onChange={(patch) =>
-                                            setItem(index, patch)
-                                        }
-                                        onRemove={() => removeItem(index)}
-                                        footerExtra={
-                                            <>
-                                                {groupPicker(index, item)}
-                                                {linePicture(index, item)}
-                                                {lineTools(index, item)}
-                                            </>
-                                        }
-                                    />
-                                );
-                            }
-
-                            if (item.line_type === 'custom') {
-                                return (
-                                    <CustomLineFields
-                                        key={index}
-                                        index={index}
-                                        item={item}
-                                        currency={currency}
-                                        errors={errors}
-                                        canRemove={form.data.items.length > 1}
-                                        onChange={(patch) =>
-                                            setItem(index, patch)
-                                        }
-                                        onRemove={() => removeItem(index)}
-                                        footerExtra={
-                                            <>
-                                                {priceHint(index, item)}
-                                                {groupPicker(index, item)}
-                                                {linePicture(index, item)}
-                                                {lineTools(index, item)}
-                                            </>
-                                        }
-                                    />
-                                );
-                            }
-
-                            return (
-                                <div
-                                    key={index}
-                                    className="rounded-xl border border-slate-200 p-3"
-                                >
-                                    <div className="grid gap-3 sm:grid-cols-[2.2fr_0.8fr_0.8fr]">
-                                        <div>
-                                            <Label htmlFor={`product-${index}`}>
-                                                Product / service
-                                            </Label>
-                                            <SearchPicker
-                                                id={`product-${index}`}
-                                                placeholder="Search by name, code, category or description"
-                                                selectedLabel={
-                                                    product
-                                                        ? `${product.name}${product.sku ? ` (${product.sku})` : ''}`
-                                                        : ''
-                                                }
-                                                endpoint="/sales-executive/products/search"
-                                                initialItem={product}
-                                                mapItem={(row) => {
-                                                    const option =
-                                                        row as QuotationProduct;
-
-                                                    return {
-                                                        id: option.id,
-                                                        label: `${option.name}${option.sku ? ` (${option.sku})` : ''}`,
-                                                        description: `${money(Number(option.unit_price), option.currency || 'USD')} | tax ${Number(option.tax_rate)}%${option.category ? ` | ${option.category}` : ''}`,
-                                                    };
-                                                }}
-                                                onSelect={(row) => {
-                                                    const option =
-                                                        row as QuotationProduct;
-                                                    const max = Math.min(
-                                                        maxDiscountPercent,
-                                                        Number(
-                                                            option.max_discount_percent,
-                                                        ) || maxDiscountPercent,
-                                                    );
-
-                                                    setProductOptions(
-                                                        (current) =>
-                                                            current.some(
-                                                                (existing) =>
-                                                                    existing.id ===
-                                                                    option.id,
-                                                            )
-                                                                ? current
-                                                                : [
-                                                                      ...current,
-                                                                      option,
-                                                                  ],
-                                                    );
-
-                                                    setItem(index, {
-                                                        product_id: option.id,
-                                                        discount_percent:
-                                                            Math.min(
-                                                                Number(
-                                                                    item.discount_percent,
-                                                                ) || 0,
-                                                                max,
-                                                            ),
-                                                    });
-                                                }}
-                                                onClear={() =>
-                                                    setItem(index, {
-                                                        product_id: '',
-                                                    })
-                                                }
-                                                invalid={Boolean(
-                                                    errors[
-                                                        `items.${index}.product_id`
-                                                    ],
-                                                )}
-                                            />
-                                            {errors[
-                                                `items.${index}.product_id`
-                                            ] && (
-                                                <p className="mt-1 text-sm text-red-600">
-                                                    {
-                                                        errors[
-                                                            `items.${index}.product_id`
-                                                        ]
-                                                    }
-                                                </p>
-                                            )}
-                                        </div>
-                                        <div>
-                                            <Label
-                                                htmlFor={`quantity-${index}`}
-                                            >
-                                                Quantity
-                                            </Label>
-                                            <Input
-                                                id={`quantity-${index}`}
-                                                type="number"
-                                                min={1}
-                                                max={100000}
-                                                value={item.quantity}
-                                                onChange={(event) =>
-                                                    setItem(index, {
-                                                        quantity:
-                                                            event.target.value,
-                                                    })
-                                                }
-                                                className="mt-1 h-11 border-slate-300"
-                                            />
-                                            {errors[
-                                                `items.${index}.quantity`
-                                            ] && (
-                                                <p className="mt-1 text-sm text-red-600">
-                                                    {
-                                                        errors[
-                                                            `items.${index}.quantity`
-                                                        ]
-                                                    }
-                                                </p>
-                                            )}
-                                        </div>
-                                        <div>
-                                            <Label
-                                                htmlFor={`discount-${index}`}
-                                            >
-                                                Discount %
-                                            </Label>
-                                            <Input
-                                                id={`discount-${index}`}
-                                                type="number"
-                                                min={0}
-                                                max={cap}
-                                                step="0.01"
-                                                value={item.discount_percent}
-                                                onChange={(event) =>
-                                                    setItem(index, {
-                                                        discount_percent:
-                                                            event.target.value,
-                                                    })
-                                                }
-                                                className="mt-1 h-11 border-slate-300"
-                                            />
-                                            {errors[
-                                                `items.${index}.discount_percent`
-                                            ] && (
-                                                <p className="mt-1 text-sm text-red-600">
-                                                    {
-                                                        errors[
-                                                            `items.${index}.discount_percent`
-                                                        ]
-                                                    }
-                                                </p>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {product && (
-                                        <div className="mt-3 rounded-lg bg-slate-50 p-2 text-xs text-slate-500">
-                                            {product.description && (
-                                                <p>{product.description}</p>
-                                            )}
-                                            {product.specifications && (
-                                                <p className="mt-1">
-                                                    Specs:{' '}
-                                                    {product.specifications}
-                                                </p>
-                                            )}
-                                            <p className="mt-1">
-                                                {money(
-                                                    Number(product.unit_price),
-                                                    product.currency || 'USD',
-                                                )}{' '}
-                                                per {product.unit ?? 'unit'} |
-                                                tax {Number(product.tax_rate)}%
-                                                | max discount {cap}%
-                                            </p>
-                                            {(
-                                                product.currency || 'USD'
-                                            ).toUpperCase() !==
-                                                currency.toUpperCase() && (
-                                                <p className="mt-1 font-medium text-red-700">
-                                                    Priced in{' '}
-                                                    {(
-                                                        product.currency ||
-                                                        'USD'
-                                                    ).toUpperCase()}
-                                                    , but this quotation is in{' '}
-                                                    {currency.toUpperCase()}.
-                                                    Change the quotation
-                                                    currency or pick another
-                                                    product: one currency per
-                                                    quotation.
-                                                </p>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                                        <span>
-                                            Line total:{' '}
-                                            {money(
-                                                lineTotal(
-                                                    item,
-                                                    product,
-                                                    maxDiscountPercent,
-                                                ),
-                                                currency,
-                                            )}
-                                        </span>
-                                        {groupPicker(index, item)}
-                                        {linePicture(index, item)}
-                                        {lineTools(index, item)}
-                                        {form.data.items.length > 1 && (
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="sm"
-                                                className="h-7 text-red-600 hover:text-red-700"
-                                                onClick={() =>
-                                                    removeItem(index)
-                                                }
-                                            >
-                                                <Trash2 className="size-3.5" />
-                                                Remove
-                                            </Button>
-                                        )}
-                                    </div>
+                        <dl className="mt-4 space-y-2 text-sm">
+                            <div className="flex justify-between">
+                                <dt className="text-slate-500">Subtotal</dt>
+                                <dd className="font-medium text-slate-900">
+                                    {money(totals.subtotal, currency)}
+                                </dd>
+                            </div>
+                            <div className="flex justify-between">
+                                <dt className="text-slate-500">
+                                    Item discounts
+                                </dt>
+                                <dd className="font-medium text-red-600">
+                                    -{money(totals.itemDiscount, currency)}
+                                </dd>
+                            </div>
+                            <div className="flex justify-between">
+                                <dt className="text-slate-500">
+                                    Additional charges
+                                </dt>
+                                <dd className="font-medium text-slate-900">
+                                    {money(totals.chargesTotal, currency)}
+                                </dd>
+                            </div>
+                            {totals.chargesTax > 0 && (
+                                <div className="flex justify-between">
+                                    <dt className="text-slate-500">
+                                        Additional tax
+                                    </dt>
+                                    <dd className="font-medium text-slate-900">
+                                        {money(totals.chargesTax, currency)}
+                                    </dd>
                                 </div>
-                            );
-                        })}
-                    </div>
-                    <datalist id="quotation-units">
-                        {[
-                            'nos',
-                            'pcs',
-                            'set',
-                            'kg',
-                            'm',
-                            'sq m',
-                            'hours',
-                            'days',
-                            'visit',
-                            'lot',
-                            'job',
-                        ].map((unit) => (
-                            <option key={unit} value={unit} />
-                        ))}
-                    </datalist>
-                </section>
-
-                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="flex items-center justify-between gap-2">
-                        <div>
-                            <h2 className="text-base font-semibold text-slate-900">
-                                Additional charges
-                            </h2>
-                            <p className="text-sm text-slate-500">
-                                Add freight, installation, service or other
-                                charges.
-                            </p>
-                        </div>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="border-slate-300"
-                            onClick={addCharge}
-                            disabled={form.data.additional_charges.length >= 20}
-                        >
-                            <Plus className="size-4" />
-                            Add charge
-                        </Button>
-                    </div>
-
-                    {form.data.additional_charges.length === 0 ? (
-                        <p className="mt-3 text-sm text-slate-500">
-                            No additional charges added.
-                        </p>
-                    ) : (
-                        <div className="mt-4 space-y-3">
-                            {form.data.additional_charges.map(
-                                (charge, index) => (
-                                    <div
-                                        key={index}
-                                        className="rounded-xl border border-slate-200 p-3"
-                                    >
-                                        <div className="grid gap-3 sm:grid-cols-2">
-                                            <div>
-                                                <Label
-                                                    htmlFor={`charge-name-${index}`}
-                                                >
-                                                    Charge name
-                                                </Label>
-                                                <Input
-                                                    id={`charge-name-${index}`}
-                                                    value={charge.name}
-                                                    onChange={(event) =>
-                                                        updateCharge(index, {
-                                                            name: event.target
-                                                                .value,
-                                                        })
-                                                    }
-                                                    className="mt-1 h-11 border-slate-300"
-                                                    placeholder="e.g. Installation"
-                                                />
-                                                {errors[
-                                                    `additional_charges.${index}.name`
-                                                ] && (
-                                                    <p className="mt-1 text-sm text-red-600">
-                                                        {
-                                                            errors[
-                                                                `additional_charges.${index}.name`
-                                                            ]
-                                                        }
-                                                    </p>
-                                                )}
-                                            </div>
-                                            <div>
-                                                <Label
-                                                    htmlFor={`charge-amount-${index}`}
-                                                >
-                                                    Amount
-                                                </Label>
-                                                <Input
-                                                    id={`charge-amount-${index}`}
-                                                    type="number"
-                                                    min={0}
-                                                    step="0.01"
-                                                    value={charge.amount}
-                                                    onChange={(event) =>
-                                                        updateCharge(index, {
-                                                            amount: event.target
-                                                                .value,
-                                                        })
-                                                    }
-                                                    className="mt-1 h-11 border-slate-300"
-                                                />
-                                                {errors[
-                                                    `additional_charges.${index}.amount`
-                                                ] && (
-                                                    <p className="mt-1 text-sm text-red-600">
-                                                        {
-                                                            errors[
-                                                                `additional_charges.${index}.amount`
-                                                            ]
-                                                        }
-                                                    </p>
-                                                )}
-                                            </div>
-                                            <div className="sm:col-span-2">
-                                                <Label
-                                                    htmlFor={`charge-description-${index}`}
-                                                >
-                                                    Description (optional)
-                                                </Label>
-                                                <Input
-                                                    id={`charge-description-${index}`}
-                                                    value={charge.description}
-                                                    onChange={(event) =>
-                                                        updateCharge(index, {
-                                                            description:
-                                                                event.target
-                                                                    .value,
-                                                        })
-                                                    }
-                                                    className="mt-1 h-11 border-slate-300"
-                                                />
-                                            </div>
-                                            <div>
-                                                <Label
-                                                    htmlFor={`charge-tax-${index}`}
-                                                >
-                                                    Tax treatment
-                                                </Label>
-                                                <Select
-                                                    value={charge.tax_treatment}
-                                                    onValueChange={(
-                                                        value:
-                                                            | 'non_taxable'
-                                                            | 'taxable',
-                                                    ) =>
-                                                        updateCharge(index, {
-                                                            tax_treatment:
-                                                                value,
-                                                        })
-                                                    }
-                                                >
-                                                    <SelectTrigger
-                                                        id={`charge-tax-${index}`}
-                                                        className="mt-1 h-11 border-slate-300"
-                                                    >
-                                                        <SelectValue />
-                                                    </SelectTrigger>
-                                                    <SelectContent>
-                                                        <SelectItem value="non_taxable">
-                                                            Non-taxable
-                                                        </SelectItem>
-                                                        <SelectItem value="taxable">
-                                                            Taxable
-                                                        </SelectItem>
-                                                    </SelectContent>
-                                                </Select>
-                                            </div>
-                                            <div>
-                                                <Label
-                                                    htmlFor={`charge-rate-${index}`}
-                                                >
-                                                    Tax rate %
-                                                </Label>
-                                                <Input
-                                                    id={`charge-rate-${index}`}
-                                                    type="number"
-                                                    min={0}
-                                                    max={100}
-                                                    step="0.01"
-                                                    disabled={
-                                                        charge.tax_treatment ===
-                                                        'non_taxable'
-                                                    }
-                                                    value={charge.tax_rate}
-                                                    onChange={(event) =>
-                                                        updateCharge(index, {
-                                                            tax_rate:
-                                                                event.target
-                                                                    .value,
-                                                        })
-                                                    }
-                                                    className="mt-1 h-11 border-slate-300"
-                                                />
-                                            </div>
-                                        </div>
-                                        <div className="mt-2 flex justify-end">
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="sm"
-                                                className="h-7 text-red-600 hover:text-red-700"
-                                                onClick={() =>
-                                                    removeCharge(index)
-                                                }
-                                            >
-                                                <Trash2 className="size-3.5" />
-                                                Remove
-                                            </Button>
-                                        </div>
-                                    </div>
-                                ),
                             )}
-                        </div>
-                    )}
-                </section>
+                            <div className="flex justify-between">
+                                <dt className="text-slate-500">Tax</dt>
+                                <dd className="font-medium text-slate-900">
+                                    {money(totals.tax, currency)}
+                                </dd>
+                            </div>
+                            <div className="flex justify-between border-t border-slate-200 pt-2 text-base">
+                                <dt className="font-semibold text-slate-900">
+                                    Grand total
+                                </dt>
+                                <dd className="font-semibold text-blue-600">
+                                    {money(totals.total, currency)}
+                                </dd>
+                            </div>
+                        </dl>
 
-                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                            <h2 className="text-base font-semibold text-slate-900">
-                                Notes &amp; terms
-                            </h2>
-                            <p className="text-sm text-slate-500">
-                                Click a ready answer, or type your own.
+                        {errors.items && (
+                            <p className="mt-3 text-sm text-red-600">
+                                {errors.items}
                             </p>
-                        </div>
-                        {canSaveDefaultTerms && (
+                        )}
+                        {errors.additional_charges && (
+                            <p className="mt-3 text-sm text-red-600">
+                                {errors.additional_charges}
+                            </p>
+                        )}
+
+                        <AutosaveNote
+                            status={autosave}
+                            ready={autosaveReady}
+                            hasDraft={savedId !== undefined}
+                            pending={
+                                form.isDirty &&
+                                autosavePayload !== lastSavedPayload
+                            }
+                        />
+
+                        <div className="mt-3 flex flex-col gap-2">
                             <Button
                                 type="button"
                                 variant="outline"
-                                size="sm"
-                                className="border-slate-300"
-                                onClick={() => setTermsDialog(true)}
+                                className="h-11 border-slate-300"
+                                disabled={form.processing}
+                                onClick={() => submit({})}
                             >
-                                Save as my default
+                                {form.processing ? (
+                                    <Loader2 className="size-4 animate-spin" />
+                                ) : (
+                                    <Save className="size-4" />
+                                )}
+                                Save draft
                             </Button>
-                        )}
-                    </div>
-                    <Dialog open={termsDialog} onOpenChange={setTermsDialog}>
-                        <DialogContent className="border-slate-200 bg-white text-slate-900">
-                            <DialogHeader>
-                                <DialogTitle>
-                                    Save these terms as your default?
-                                </DialogTitle>
-                                <DialogDescription className="text-slate-600">
-                                    Every new quotation will start with these
-                                    payment, delivery and warranty terms and
-                                    this validity. It changes your quotation
-                                    profile; quotations you already made keep
-                                    their own terms.
-                                </DialogDescription>
-                            </DialogHeader>
-                            <DialogFooter>
+                            {canGenerateLink && (
                                 <Button
                                     type="button"
-                                    variant="outline"
-                                    onClick={() => setTermsDialog(false)}
+                                    className="h-11 bg-blue-600 hover:bg-blue-700"
+                                    disabled={form.processing}
+                                    onClick={() =>
+                                        submit({ generateLink: true })
+                                    }
                                 >
-                                    Cancel
+                                    <Link2 className="size-4" />
+                                    Generate quotation link
                                 </Button>
-                                <Button
-                                    type="button"
-                                    disabled={savingTerms}
-                                    className="bg-blue-600 hover:bg-blue-700"
-                                    onClick={() => void saveDefaultTerms()}
-                                >
-                                    {savingTerms
-                                        ? 'Saving…'
-                                        : 'Save as default'}
-                                </Button>
-                            </DialogFooter>
-                        </DialogContent>
-                    </Dialog>
-                    <div className="mt-4 grid gap-4">
-                        <TextArea
-                            id="payment_terms"
-                            label="Payment terms"
-                            value={form.data.payment_terms}
-                            onChange={(value) =>
-                                form.setData('payment_terms', value)
-                            }
-                            error={errors.payment_terms}
-                            presets={PAYMENT_PRESETS}
-                            placeholder="e.g. 50% advance, balance before dispatch"
-                        />
-                        <TextArea
-                            id="delivery_terms"
-                            label="Delivery terms"
-                            value={form.data.delivery_terms}
-                            onChange={(value) =>
-                                form.setData('delivery_terms', value)
-                            }
-                            error={errors.delivery_terms}
-                            presets={DELIVERY_PRESETS}
-                            placeholder="e.g. 4-6 weeks from purchase order"
-                        />
-                        <TextArea
-                            id="warranty_terms"
-                            label="Warranty terms"
-                            value={form.data.warranty_terms}
-                            onChange={(value) =>
-                                form.setData('warranty_terms', value)
-                            }
-                            error={errors.warranty_terms}
-                            presets={WARRANTY_PRESETS}
-                            placeholder="e.g. 12 months against manufacturing defects"
-                        />
-                        <TextArea
-                            id="notes"
-                            label="Notes"
-                            value={form.data.notes}
-                            onChange={(value) => form.setData('notes', value)}
-                            error={errors.notes}
-                            placeholder="Internal notes or a short message for the customer"
-                        />
-                        <TextArea
-                            id="terms"
-                            label="Other terms & conditions"
-                            value={form.data.terms}
-                            onChange={(value) => form.setData('terms', value)}
-                            error={errors.terms}
-                            placeholder="Additional conditions"
-                        />
-                    </div>
-                </section>
-
-                <QuotationChecks checks={checks} onJump={jumpTo} />
-            </div>
-
-            <aside className="space-y-4 xl:sticky xl:top-6 xl:max-h-[calc(100svh-3rem)] xl:overflow-y-auto">
-                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <h2 className="text-base font-semibold text-slate-900">
-                        Summary
-                    </h2>
-                    <p className="text-sm text-slate-500">
-                        Server recalculates every price, discount and tax on
-                        save.
-                    </p>
-                    <dl className="mt-4 space-y-2 text-sm">
-                        <div className="flex justify-between">
-                            <dt className="text-slate-500">Subtotal</dt>
-                            <dd className="font-medium text-slate-900">
-                                {money(totals.subtotal, currency)}
-                            </dd>
-                        </div>
-                        <div className="flex justify-between">
-                            <dt className="text-slate-500">Item discounts</dt>
-                            <dd className="font-medium text-red-600">
-                                -{money(totals.itemDiscount, currency)}
-                            </dd>
-                        </div>
-                        <div className="flex justify-between">
-                            <dt className="text-slate-500">
-                                Additional charges
-                            </dt>
-                            <dd className="font-medium text-slate-900">
-                                {money(totals.chargesTotal, currency)}
-                            </dd>
-                        </div>
-                        {totals.chargesTax > 0 && (
-                            <div className="flex justify-between">
-                                <dt className="text-slate-500">
-                                    Additional tax
-                                </dt>
-                                <dd className="font-medium text-slate-900">
-                                    {money(totals.chargesTax, currency)}
-                                </dd>
-                            </div>
-                        )}
-                        <div className="flex justify-between">
-                            <dt className="text-slate-500">Tax</dt>
-                            <dd className="font-medium text-slate-900">
-                                {money(totals.tax, currency)}
-                            </dd>
-                        </div>
-                        <div className="flex justify-between border-t border-slate-200 pt-2 text-base">
-                            <dt className="font-semibold text-slate-900">
-                                Grand total
-                            </dt>
-                            <dd className="font-semibold text-blue-600">
-                                {money(totals.total, currency)}
-                            </dd>
-                        </div>
-                    </dl>
-
-                    {errors.items && (
-                        <p className="mt-3 text-sm text-red-600">
-                            {errors.items}
-                        </p>
-                    )}
-                    {errors.additional_charges && (
-                        <p className="mt-3 text-sm text-red-600">
-                            {errors.additional_charges}
-                        </p>
-                    )}
-
-                    <AutosaveNote
-                        status={autosave}
-                        ready={autosaveReady}
-                        hasDraft={savedId !== undefined}
-                        pending={
-                            form.isDirty && autosavePayload !== lastSavedPayload
-                        }
-                    />
-
-                    <div className="mt-3 flex flex-col gap-2">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            className="h-11 border-slate-300"
-                            disabled={form.processing}
-                            onClick={() => submit({})}
-                        >
-                            {form.processing ? (
-                                <Loader2 className="size-4 animate-spin" />
-                            ) : (
-                                <Save className="size-4" />
                             )}
-                            Save draft
-                        </Button>
-                        {canGenerateLink && (
                             <Button
                                 type="button"
-                                className="h-11 bg-blue-600 hover:bg-blue-700"
+                                variant="outline"
+                                className="h-11 border-slate-300"
                                 disabled={form.processing}
-                                onClick={() => submit({ generateLink: true })}
+                                onClick={() => submit({ submit: true })}
                             >
-                                <Link2 className="size-4" />
-                                Generate quotation link
+                                <Send className="size-4" />
+                                Submit for approval
                             </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                className="h-11 border-slate-300"
+                                disabled={
+                                    form.processing ||
+                                    pdfBusy ||
+                                    (savedId === undefined && !autosaveReady)
+                                }
+                                title={
+                                    savedId === undefined && !autosaveReady
+                                        ? 'Add the customer and one complete line first: the quotation is saved as a draft, then downloaded.'
+                                        : 'Saves your changes as a draft, then downloads the PDF.'
+                                }
+                                onClick={() => void downloadPdf()}
+                            >
+                                {pdfBusy ? (
+                                    <Loader2 className="size-4 animate-spin" />
+                                ) : (
+                                    <Download className="size-4" />
+                                )}
+                                Download PDF
+                            </Button>
+                            <Button
+                                asChild
+                                type="button"
+                                variant="ghost"
+                                className="h-10 text-slate-600"
+                            >
+                                <Link href="/sales-executive">Cancel</Link>
+                            </Button>
+                        </div>
+                        {canGenerateLink && (
+                            <p className="mt-3 text-xs text-slate-500">
+                                Secure links expire exactly 15 days after they
+                                are created.
+                            </p>
                         )}
-                        <Button
-                            type="button"
-                            variant="outline"
-                            className="h-11 border-slate-300"
-                            disabled={form.processing}
-                            onClick={() => submit({ submit: true })}
-                        >
-                            <Send className="size-4" />
-                            Submit for approval
-                        </Button>
-                        <Button
-                            asChild
-                            type="button"
-                            variant="ghost"
-                            className="h-10 text-slate-600"
-                        >
-                            <Link href="/sales-executive">Cancel</Link>
-                        </Button>
-                    </div>
-                    {canGenerateLink && (
-                        <p className="mt-3 text-xs text-slate-500">
-                            Secure links expire exactly 15 days after they are
-                            created.
-                        </p>
-                    )}
-                </section>
-
-                <RequirementPanel
-                    text={form.data.requirement_text ?? ''}
-                    source={form.data.requirement_source || null}
-                    lead={leadInfo ?? startLead}
-                    points={requirementPoints}
-                    lines={requirementLines}
-                    lineLabel={lineLabel}
-                    busy={requirementBusy}
-                    onPaste={() => setPasteOpen(true)}
-                    onSaveText={(text) => void saveTypedRequirement(text)}
-                    onAddPoint={(point) => void addPointLine(point)}
-                    onJumpToLine={jumpToLine}
-                />
-
-                {company && (
-                    <QuotationPreviewCard
-                        quotation={previewData}
-                        company={company}
-                        onHandEdit={
-                            quotationId !== undefined && savedId !== undefined
-                                ? () => {
-                                      // E4 types on the saved quotation, so unsaved changes come first.
-                                      if (
-                                          form.isDirty &&
-                                          autosavePayload !== lastSavedPayload
-                                      ) {
-                                          window.alert(
-                                              'Save your changes first. Edit manually types on the saved quotation.',
-                                          );
-
-                                          return;
-                                      }
-
-                                      router.visit(
-                                          `/sales-executive/quotations/${savedId}?hand=1`,
-                                      );
-                                  }
-                                : undefined
-                        }
+                    </section>
+                    <QuotationActivityCard
+                        emails={activity?.emails ?? []}
+                        history={[
+                            ...localActivity,
+                            ...(activity?.history ?? []),
+                        ]}
+                        saved={savedId !== undefined}
                     />
-                )}
-            </aside>
+                </aside>
+            </div>
 
             <CustomerDialog
                 open={customerDialog}
-                onOpenChange={setCustomerDialog}
+                onOpenChange={(open) => {
+                    setCustomerDialog(open);
+
+                    if (!open) {
+                        setCustomerPrefill(null);
+                    }
+                }}
+                prefill={customerPrefill}
             />
 
             <PasteMessageDialog
@@ -4244,6 +5237,92 @@ function LineGroupPicker({
 }
 
 /** One typed line: any product or service, priced by the sales executive. */
+/** What a typed name can become: a saved item or a catalog product. */
+type LineSuggestion =
+    | { kind: 'item'; hit: ItemSearchHit }
+    | { kind: 'product'; product: QuotationProduct };
+
+/** The waiting empty line at the end of the list (never saved). */
+const GHOST_LINE: QuotationFormItem = emptyCustomItem();
+
+/** Put a line at `index`, or add it when `index` is the waiting empty line. */
+function placeLine(
+    items: QuotationFormItem[],
+    index: number,
+    build: (current: QuotationFormItem | undefined) => QuotationFormItem,
+): QuotationFormItem[] {
+    if (index >= items.length) {
+        return [...items, build(undefined)].slice(0, MAX_LINES);
+    }
+
+    return items.map((item, itemIndex) =>
+        itemIndex === index ? build(item) : item,
+    );
+}
+
+/**
+ * Saved items and catalog products matching a typed name. Both searches are
+ * scoped to the department by the server; a failed search shows nothing.
+ */
+function useLineSuggestions(name: string, active: boolean) {
+    const [found, setFound] = useState<{
+        items: ItemSearchHit[];
+        products: QuotationProduct[];
+    }>({ items: [], products: [] });
+    const query = name.trim();
+
+    useEffect(() => {
+        if (!active || query.length < 2) {
+            return;
+        }
+
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => {
+            const get = async <T,>(url: string): Promise<T | null> => {
+                try {
+                    const response = await fetch(url, {
+                        credentials: 'same-origin',
+                        headers: { Accept: 'application/json' },
+                        signal: controller.signal,
+                    });
+
+                    return response.ok ? ((await response.json()) as T) : null;
+                } catch {
+                    return null;
+                }
+            };
+
+            void Promise.all([
+                get<{ items: ItemSearchHit[] }>(
+                    `/sales-executive/items/search?q=${encodeURIComponent(query.slice(0, 200))}`,
+                ),
+                get<{ data: QuotationProduct[] }>(
+                    `/sales-executive/products/search?per_page=5&search=${encodeURIComponent(query.slice(0, 200))}`,
+                ),
+            ]).then(([items, products]) => {
+                if (!controller.signal.aborted) {
+                    setFound({
+                        items: (items?.items ?? []).slice(0, 6),
+                        products: (products?.data ?? []).slice(0, 5),
+                    });
+                }
+            });
+        }, 250);
+
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [query, active]);
+
+    return active && query.length >= 2 ? found : { items: [], products: [] };
+}
+
+/**
+ * One typed line (P3.7): number, name, then Qty, Unit, Unit price, Disc. %
+ * and Amount in one row. Description and GST sit under Details. A `ghost`
+ * line is the empty line waiting at the end; typing into it adds a line.
+ */
 function CustomLineFields({
     index,
     item,
@@ -4252,7 +5331,9 @@ function CustomLineFields({
     canRemove,
     onChange,
     onRemove,
+    onPickSuggestion,
     footerExtra,
+    ghost = false,
 }: {
     index: number;
     item: QuotationFormItem;
@@ -4261,64 +5342,172 @@ function CustomLineFields({
     canRemove: boolean;
     onChange: (patch: Partial<QuotationFormItem>) => void;
     onRemove: () => void;
+    onPickSuggestion?: (pick: LineSuggestion) => void;
     footerExtra?: ReactNode;
+    ghost?: boolean;
 }) {
     const field = (key: string) => errors[`items.${index}.${key}`];
     const error = (key: string) =>
         field(key) ? (
             <p className="mt-1 text-sm text-red-600">{field(key)}</p>
         ) : null;
-    const inputClass = (key: string) =>
-        field(key)
-            ? 'mt-1 h-11 border-red-400 focus-visible:ring-red-500/30'
-            : 'mt-1 h-11 border-slate-300';
+    const inputClass = (key: string, extra = '') =>
+        cn(
+            'mt-1 h-10 bg-white text-slate-900',
+            field(key)
+                ? 'border-red-400 focus-visible:ring-red-500/30'
+                : 'border-slate-300',
+            extra,
+        );
+    const [detailsOpen, setDetailsOpen] = useState(false);
+    const [suggesting, setSuggesting] = useState(false);
+    const suggestions = useLineSuggestions(
+        item.name ?? '',
+        suggesting && onPickSuggestion !== undefined,
+    );
+    const hasSuggestions =
+        suggestions.items.length > 0 || suggestions.products.length > 0;
+    const showDetails =
+        detailsOpen || Boolean(field('description') || field('tax_rate'));
+    const priced = Number(item.unit_price) > 0;
+    const pick = (choice: LineSuggestion) => {
+        setSuggesting(false);
+        onPickSuggestion?.(choice);
+    };
+    const label = 'text-xs font-medium text-slate-500';
 
     return (
-        <div className="rounded-xl border border-slate-200 p-3">
-            <div className="mb-2 flex items-center gap-2">
-                <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-                    Custom line
+        <div
+            className={cn(
+                'rounded-xl border p-3',
+                ghost
+                    ? 'border-dashed border-slate-300 bg-slate-50/50'
+                    : 'border-slate-200 bg-white',
+            )}
+        >
+            <div className="flex items-start gap-2">
+                <span className="mt-2 flex size-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">
+                    {index + 1}
                 </span>
-                <span className="text-xs text-slate-500">
-                    Your own name and price. The server recalculates the amounts
-                    when you save.
-                </span>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-[2.2fr_0.8fr]">
-                <div>
-                    <Label htmlFor={`custom-name-${index}`}>Item name</Label>
+                <div className="relative min-w-0 flex-1">
                     <Input
                         id={`custom-name-${index}`}
+                        aria-label={`Item ${index + 1} name`}
                         value={item.name ?? ''}
                         maxLength={160}
-                        placeholder="e.g. Steel water bottle 1 L, Laptop 14 inch, Installation"
-                        onChange={(event) =>
-                            onChange({ name: event.target.value })
-                        }
+                        autoComplete="off"
+                        placeholder="Item name: anything, e.g. Glass bottle 500 ml, ball pen, laser machine"
+                        onChange={(event) => {
+                            setSuggesting(true);
+                            onChange({ name: event.target.value });
+                        }}
+                        onBlur={() => setSuggesting(false)}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Escape') {
+                                setSuggesting(false);
+                            }
+                        }}
                         aria-invalid={Boolean(field('name'))}
-                        className={inputClass('name')}
+                        className={inputClass('name', 'mt-0')}
                     />
+                    {hasSuggestions && (
+                        <div
+                            role="listbox"
+                            aria-label="Saved items and catalog products"
+                            className="absolute top-full right-0 left-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                        >
+                            {suggestions.items.map((hit) => (
+                                <button
+                                    key={`item-${hit.id}`}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={false}
+                                    className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-blue-50"
+                                    onMouseDown={(event) =>
+                                        event.preventDefault()
+                                    }
+                                    onClick={() => pick({ kind: 'item', hit })}
+                                >
+                                    <span className="min-w-0">
+                                        <span className="block truncate font-medium text-slate-900">
+                                            {hit.name}
+                                        </span>
+                                        <span className="block truncate text-xs text-slate-500">
+                                            Items library
+                                            {hit.code ? ` · ${hit.code}` : ''}
+                                            {hit.key_specs
+                                                ? ` · ${hit.key_specs}`
+                                                : ''}
+                                            {hit.included || hit.optional
+                                                ? ` · ${hit.included ?? 0} included · ${hit.optional ?? 0} optional`
+                                                : ''}
+                                        </span>
+                                    </span>
+                                    <span className="shrink-0 text-xs text-slate-600">
+                                        {hit.price > 0
+                                            ? money(hit.price, currency)
+                                            : ''}
+                                    </span>
+                                </button>
+                            ))}
+                            {suggestions.products.map((product) => (
+                                <button
+                                    key={`product-${product.id}`}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={false}
+                                    className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-blue-50"
+                                    onMouseDown={(event) =>
+                                        event.preventDefault()
+                                    }
+                                    onClick={() =>
+                                        pick({ kind: 'product', product })
+                                    }
+                                >
+                                    <span className="min-w-0">
+                                        <span className="block truncate font-medium text-slate-900">
+                                            {product.name}
+                                        </span>
+                                        <span className="block truncate text-xs text-slate-500">
+                                            Catalog
+                                            {product.sku
+                                                ? ` · ${product.sku}`
+                                                : ''}
+                                            {` · max ${Number(product.max_discount_percent) || 0}% off`}
+                                        </span>
+                                    </span>
+                                    <span className="shrink-0 text-xs text-slate-600">
+                                        {money(
+                                            Number(product.unit_price),
+                                            product.currency || currency,
+                                        )}
+                                    </span>
+                                </button>
+                            ))}
+                        </div>
+                    )}
                     {error('name')}
                 </div>
-                <div>
-                    <Label htmlFor={`custom-unit-${index}`}>Unit</Label>
-                    <Input
-                        id={`custom-unit-${index}`}
-                        value={item.unit ?? ''}
-                        maxLength={40}
-                        list="quotation-units"
-                        placeholder="nos"
-                        onChange={(event) =>
-                            onChange({ unit: event.target.value })
-                        }
-                        className={inputClass('unit')}
-                    />
-                    {error('unit')}
-                </div>
+                {canRemove && !ghost && (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-9 shrink-0 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        aria-label={`Remove line ${index + 1}`}
+                        title="Remove this line"
+                        onClick={onRemove}
+                    >
+                        <Trash2 className="size-4" />
+                    </Button>
+                )}
             </div>
-            <div className="mt-3 grid gap-3 sm:grid-cols-4">
+
+            <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-[0.8fr_0.9fr_1.2fr_0.8fr_1.1fr] sm:pl-8">
                 <div>
-                    <Label htmlFor={`custom-qty-${index}`}>Quantity</Label>
+                    <Label htmlFor={`custom-qty-${index}`} className={label}>
+                        Qty
+                    </Label>
                     <Input
                         id={`custom-qty-${index}`}
                         type="number"
@@ -4334,7 +5523,24 @@ function CustomLineFields({
                     {error('quantity')}
                 </div>
                 <div>
-                    <Label htmlFor={`custom-price-${index}`}>
+                    <Label htmlFor={`custom-unit-${index}`} className={label}>
+                        Unit
+                    </Label>
+                    <Input
+                        id={`custom-unit-${index}`}
+                        value={item.unit ?? ''}
+                        maxLength={40}
+                        list="quotation-units"
+                        placeholder="nos"
+                        onChange={(event) =>
+                            onChange({ unit: event.target.value })
+                        }
+                        className={inputClass('unit')}
+                    />
+                    {error('unit')}
+                </div>
+                <div>
+                    <Label htmlFor={`custom-price-${index}`} className={label}>
                         Unit price ({currency})
                     </Label>
                     <Input
@@ -4352,8 +5558,11 @@ function CustomLineFields({
                     {error('unit_price')}
                 </div>
                 <div>
-                    <Label htmlFor={`custom-discount-${index}`}>
-                        Discount %
+                    <Label
+                        htmlFor={`custom-discount-${index}`}
+                        className={label}
+                    >
+                        Disc. %
                     </Label>
                     <Input
                         id={`custom-discount-${index}`}
@@ -4370,58 +5579,106 @@ function CustomLineFields({
                     />
                     {error('discount_percent')}
                 </div>
-                <div>
-                    <Label htmlFor={`custom-tax-${index}`}>Tax %</Label>
-                    <Input
-                        id={`custom-tax-${index}`}
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="0.01"
-                        value={item.tax_rate ?? 0}
-                        onChange={(event) =>
-                            onChange({ tax_rate: event.target.value })
-                        }
-                        aria-invalid={Boolean(field('tax_rate'))}
-                        className={inputClass('tax_rate')}
-                    />
-                    {error('tax_rate')}
+                <div className="col-span-2 sm:col-span-1">
+                    <span className={label}>Amount</span>
+                    <div
+                        className="mt-1 flex h-10 items-center justify-end rounded-md bg-slate-50 px-3 text-sm font-semibold text-slate-900 tabular-nums"
+                        aria-live="polite"
+                    >
+                        {priced
+                            ? money(lineTotal(item, undefined, 0), currency)
+                            : '—'}
+                    </div>
                 </div>
             </div>
-            <div className="mt-3">
-                <Label htmlFor={`custom-description-${index}`}>
-                    Description (optional)
-                </Label>
-                <Input
-                    id={`custom-description-${index}`}
-                    value={item.description ?? ''}
-                    maxLength={500}
-                    placeholder="Size, colour, what is included"
-                    onChange={(event) =>
-                        onChange({ description: event.target.value })
-                    }
-                    className={inputClass('description')}
-                />
-                {error('description')}
-            </div>
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                <span>
-                    Line total: {money(lineTotal(item, undefined, 0), currency)}
-                </span>
-                {footerExtra}
-                {canRemove && (
-                    <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 text-red-600 hover:text-red-700"
-                        onClick={onRemove}
-                    >
-                        <Trash2 className="size-3.5" />
-                        Remove
-                    </Button>
-                )}
-            </div>
+
+            {ghost ? (
+                <p className="mt-2 text-xs text-slate-400 sm:pl-8">
+                    A new empty line appears as you fill one.
+                </p>
+            ) : (
+                <>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 sm:pl-8">
+                        <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                            aria-expanded={showDetails}
+                            aria-controls={`custom-details-${index}`}
+                            onClick={() => setDetailsOpen((open) => !open)}
+                        >
+                            <ChevronDown
+                                className={cn(
+                                    'size-3.5 transition-transform',
+                                    showDetails ? '' : '-rotate-90',
+                                )}
+                            />
+                            Details
+                        </button>
+                        <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-600">
+                            GST {Number(item.tax_rate) || 0}%
+                        </span>
+                        {(item.description ?? '').trim() !== '' &&
+                            !showDetails && (
+                                <span className="max-w-[16rem] truncate">
+                                    {item.description}
+                                </span>
+                            )}
+                        {footerExtra}
+                    </div>
+                    {showDetails && (
+                        <div
+                            id={`custom-details-${index}`}
+                            className="mt-2 grid gap-3 sm:grid-cols-[1fr_8rem] sm:pl-8"
+                        >
+                            <div>
+                                <Label
+                                    htmlFor={`custom-description-${index}`}
+                                    className={label}
+                                >
+                                    Description
+                                </Label>
+                                <Input
+                                    id={`custom-description-${index}`}
+                                    value={item.description ?? ''}
+                                    maxLength={500}
+                                    placeholder="Optional: size, colour, what is included"
+                                    onChange={(event) =>
+                                        onChange({
+                                            description: event.target.value,
+                                        })
+                                    }
+                                    className={inputClass('description')}
+                                />
+                                {error('description')}
+                            </div>
+                            <div>
+                                <Label
+                                    htmlFor={`custom-tax-${index}`}
+                                    className={label}
+                                >
+                                    GST %
+                                </Label>
+                                <Input
+                                    id={`custom-tax-${index}`}
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step="0.01"
+                                    value={item.tax_rate ?? 0}
+                                    onChange={(event) =>
+                                        onChange({
+                                            tax_rate: event.target.value,
+                                        })
+                                    }
+                                    aria-invalid={Boolean(field('tax_rate'))}
+                                    className={inputClass('tax_rate')}
+                                />
+                                {error('tax_rate')}
+                            </div>
+                        </div>
+                    )}
+                </>
+            )}
         </div>
     );
 }
@@ -4484,7 +5741,13 @@ function CustomerSearchFields({
     integrationEnabled,
     invalid,
     error,
+    typed,
+    onTypedChange,
+    typedErrors,
 }: {
+    typed: TypedCustomer;
+    onTypedChange: (values: TypedCustomer) => void;
+    typedErrors: Record<string, string | undefined>;
     selected?: QuotationCustomer;
     onSelect: (customer: QuotationCustomer) => void;
     onClear: () => void;
@@ -4494,17 +5757,15 @@ function CustomerSearchFields({
     invalid?: boolean;
     error?: string;
 }) {
-    const [companyName, setCompanyName] = useState('');
-    const [email, setEmail] = useState('');
-    const [phone, setPhone] = useState('');
+    const [term, setTerm] = useState('');
+    const [showDetails, setShowDetails] = useState(false);
     const [results, setResults] = useState<QuotationCustomer[]>([]);
     const [loading, setLoading] = useState(false);
     const [searchError, setSearchError] = useState<string | null>(null);
     const [hasSearched, setHasSearched] = useState(false);
     const requestSequence = useRef(0);
 
-    const hasFilters =
-        companyName.trim() !== '' || email.trim() !== '' || phone.trim() !== '';
+    const hasFilters = term.trim() !== '';
 
     useEffect(() => {
         if (!hasFilters) {
@@ -4525,16 +5786,16 @@ function CustomerSearchFields({
         const timer = window.setTimeout(() => {
             const params = new URLSearchParams({ per_page: '12' });
 
-            if (companyName.trim() !== '') {
-                params.set('company_name', companyName.trim());
-            }
+            const value = term.trim();
+            const digits = value.replace(/\D/g, '');
 
-            if (email.trim() !== '') {
-                params.set('email', email.trim());
-            }
-
-            if (phone.trim() !== '') {
-                params.set('phone', phone.trim());
+            // One box: a phone number, an email or a name / company.
+            if (/^[+\d\s().-]+$/.test(value) && digits.length >= 6) {
+                params.set('phone', value);
+            } else if (value.includes('@')) {
+                params.set('email', value);
+            } else {
+                params.set('search', value);
             }
 
             fetch(`/sales-executive/customers/search?${params.toString()}`, {
@@ -4625,28 +5886,16 @@ function CustomerSearchFields({
             window.clearTimeout(timer);
             controller.abort();
         };
-    }, [companyName, email, phone, hasFilters]);
+    }, [term, hasFilters]);
 
     const resetSearch = () => {
         requestSequence.current += 1;
-        setCompanyName('');
-        setEmail('');
-        setPhone('');
+        setTerm('');
         setResults([]);
         setSearchError(null);
         setHasSearched(false);
         setLoading(false);
     };
-
-    const changeField =
-        (setter: (value: string) => void) =>
-        (value: string): void => {
-            if (selected) {
-                onClear();
-            }
-
-            setter(value);
-        };
 
     const choose = (customer: QuotationCustomer): void => {
         onSelect(customer);
@@ -4655,69 +5904,28 @@ function CustomerSearchFields({
 
     return (
         <div className="mt-1 space-y-3">
-            <div className="grid gap-3 sm:grid-cols-3">
-                <div>
-                    <Label htmlFor="customer-company-name">Company Name</Label>
-                    <div className="relative mt-1">
-                        <Building2 className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-                        <Input
-                            id="customer-company-name"
-                            value={companyName}
-                            onChange={(event) =>
-                                changeField(setCompanyName)(event.target.value)
-                            }
-                            placeholder="Search by company name"
-                            className="h-11 border-slate-300 pl-9"
-                            autoComplete="off"
-                            aria-invalid={invalid}
-                            aria-describedby={
-                                invalid ? 'customer-search-error' : undefined
-                            }
-                        />
-                    </div>
-                </div>
-                <div>
-                    <Label htmlFor="customer-email">Email Address</Label>
-                    <div className="relative mt-1">
-                        <Mail className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-                        <Input
-                            id="customer-email"
-                            type="email"
-                            value={email}
-                            onChange={(event) =>
-                                changeField(setEmail)(event.target.value)
-                            }
-                            placeholder="Search by customer email"
-                            className="h-11 border-slate-300 pl-9"
-                            autoComplete="off"
-                            aria-invalid={invalid}
-                            aria-describedby={
-                                invalid ? 'customer-search-error' : undefined
-                            }
-                        />
-                    </div>
-                </div>
-                <div>
-                    <Label htmlFor="customer-phone">Phone Number</Label>
-                    <div className="relative mt-1">
-                        <Phone className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-                        <Input
-                            id="customer-phone"
-                            type="tel"
-                            value={phone}
-                            onChange={(event) =>
-                                changeField(setPhone)(event.target.value)
-                            }
-                            placeholder="Search by phone number"
-                            className="h-11 border-slate-300 pl-9"
-                            autoComplete="off"
-                            aria-invalid={invalid}
-                            aria-describedby={
-                                invalid ? 'customer-search-error' : undefined
-                            }
-                        />
-                    </div>
-                </div>
+            <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
+                <Input
+                    id="customer-search"
+                    type="search"
+                    value={term}
+                    onChange={(event) => {
+                        if (selected) {
+                            onClear();
+                        }
+
+                        setTerm(event.target.value);
+                    }}
+                    placeholder="Search saved customers by name, company, phone or email"
+                    aria-label="Search saved customers"
+                    className="h-11 border-slate-300 pl-9"
+                    autoComplete="off"
+                    aria-invalid={invalid}
+                    aria-describedby={
+                        invalid ? 'customer-search-error' : undefined
+                    }
+                />
             </div>
 
             <p
@@ -4757,16 +5965,17 @@ function CustomerSearchFields({
                             phone number.
                         </p>
                         {canCreateCustomer && (
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="mt-3 border-slate-300"
-                                onClick={onRequestCreate}
-                            >
-                                <UserPlus className="size-4" />
-                                Create new customer
-                            </Button>
+                            <p className="mt-2 text-xs text-slate-600">
+                                Type the new customer below, or{' '}
+                                <button
+                                    type="button"
+                                    className="text-blue-700 underline"
+                                    onClick={onRequestCreate}
+                                >
+                                    open the full customer form
+                                </button>
+                                .
+                            </p>
                         )}
                     </div>
                 )}
@@ -4813,98 +6022,138 @@ function CustomerSearchFields({
 
             {!hasFilters && !selected && (
                 <p className="text-xs text-slate-500">
-                    Search by any one field: company name, email address, or
-                    phone number. You do not need to fill all three.
+                    {canCreateCustomer
+                        ? 'Search a saved customer, or type a new one below. It goes into this quotation only; press Save customer to keep it in Customers.'
+                        : 'Search a saved customer, or type a new one below. It goes into this quotation only.'}
                 </p>
+            )}
+
+            {!selected && (
+                <TypedCustomerFields
+                    values={typed}
+                    onChange={onTypedChange}
+                    errors={typedErrors}
+                    onSaved={choose}
+                    canSave={canCreateCustomer}
+                />
             )}
 
             {selected && (
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
-                    <div className="flex items-start justify-between gap-3">
-                        <div>
-                            <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">
-                                Selected customer
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                            <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-semibold text-white">
+                                {initialsOf(selected.name)}
+                            </span>
+                            <div className="min-w-0">
+                                <p className="font-medium text-slate-900">
+                                    {selected.name}
+                                    {selected.company &&
+                                    selected.company !== selected.name
+                                        ? ` - ${selected.company}`
+                                        : ''}
+                                </p>
+                                <p className="truncate text-xs text-slate-500">
+                                    {[selected.phone, selected.email]
+                                        .filter(Boolean)
+                                        .join(' · ') || 'No phone or email'}
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                            <span className="mr-1 inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700">
+                                <Check className="size-3.5" />
+                                Saved customer
+                            </span>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="text-slate-600 hover:text-slate-900"
+                                aria-expanded={showDetails}
+                                onClick={() => setShowDetails((on) => !on)}
+                            >
+                                {showDetails ? 'Hide details' : 'Details'}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                                onClick={() => {
+                                    onClear();
+                                    resetSearch();
+                                    setShowDetails(false);
+                                }}
+                            >
+                                Change
+                            </Button>
+                        </div>
+                    </div>
+                    {showDetails && (
+                        <div className="mt-2 grid gap-1 sm:grid-cols-2">
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    Customer:
+                                </span>{' '}
+                                {selected.name}
                             </p>
-                            <p className="mt-1 font-medium text-slate-900">
-                                {selected.company ?? selected.name}
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    Contact:
+                                </span>{' '}
+                                {selected.contact_person ?? '—'}
+                            </p>
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    Email:
+                                </span>{' '}
+                                {selected.email ?? '—'}
+                            </p>
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    Phone:
+                                </span>{' '}
+                                {selected.phone ?? '—'}
+                            </p>
+                            <p className="sm:col-span-2">
+                                <span className="font-medium text-slate-900">
+                                    Billing address:
+                                </span>{' '}
+                                {selected.billing_address ?? '—'}
+                            </p>
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    Tax/GST:
+                                </span>{' '}
+                                {selected.tax_number ?? '—'}
+                            </p>
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    Country:
+                                </span>{' '}
+                                {selected.country ?? '—'}
+                            </p>
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    State:
+                                </span>{' '}
+                                {selected.state ?? '—'}
+                            </p>
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    City:
+                                </span>{' '}
+                                {selected.city ?? '—'}
+                            </p>
+                            <p>
+                                <span className="font-medium text-slate-900">
+                                    Postal code:
+                                </span>{' '}
+                                {selected.postal_code ?? '—'}
                             </p>
                         </div>
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="text-slate-500 hover:text-slate-700"
-                            onClick={() => {
-                                onClear();
-                                resetSearch();
-                            }}
-                        >
-                            <X className="size-4" />
-                            Clear
-                        </Button>
-                    </div>
-                    <div className="mt-2 grid gap-1 sm:grid-cols-2">
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                Customer:
-                            </span>{' '}
-                            {selected.name}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                Contact:
-                            </span>{' '}
-                            {selected.contact_person ?? '—'}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                Email:
-                            </span>{' '}
-                            {selected.email ?? '—'}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                Phone:
-                            </span>{' '}
-                            {selected.phone ?? '—'}
-                        </p>
-                        <p className="sm:col-span-2">
-                            <span className="font-medium text-slate-900">
-                                Billing address:
-                            </span>{' '}
-                            {selected.billing_address ?? '—'}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                Tax/GST:
-                            </span>{' '}
-                            {selected.tax_number ?? '—'}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                Country:
-                            </span>{' '}
-                            {selected.country ?? '—'}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                State:
-                            </span>{' '}
-                            {selected.state ?? '—'}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                City:
-                            </span>{' '}
-                            {selected.city ?? '—'}
-                        </p>
-                        <p>
-                            <span className="font-medium text-slate-900">
-                                Postal code:
-                            </span>{' '}
-                            {selected.postal_code ?? '—'}
-                        </p>
-                    </div>
+                    )}
                 </div>
             )}
 
@@ -5103,16 +6352,24 @@ function SearchPicker({
 function CustomerDialog({
     open,
     onOpenChange,
+    prefill,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    /** Filled in from an imported file (E5). */
+    prefill?: {
+        name: string;
+        company: string;
+        phone: string;
+        email: string;
+    } | null;
 }) {
     const form = useForm({
-        name: '',
-        company: '',
+        name: prefill?.name ?? '',
+        company: prefill?.company ?? '',
         contact_person: '',
-        email: '',
-        phone: '',
+        email: prefill?.email ?? '',
+        phone: prefill?.phone ?? '',
         billing_address: '',
         tax_number: '',
         country: '',
@@ -5120,6 +6377,14 @@ function CustomerDialog({
         city: '',
         postal_code: '',
     });
+
+    // The dialog stays mounted: fill it again whenever it opens with a prefill.
+    useEffect(() => {
+        if (open && prefill) {
+            form.setData((data) => ({ ...data, ...prefill }));
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open, prefill]);
 
     const create = () => {
         form.post('/sales-executive/customers', {
@@ -5320,6 +6585,36 @@ const AUTOSAVE_DELAY_MS = 3000;
 /** Most lines one quotation can hold (the server enforces the same). */
 const MAX_LINES = 50;
 
+/**
+ * Whether the form holds anything typed or picked: a line, a customer, a
+ * title, a requirement or a charge. Default dates and terms do not count.
+ */
+function hasContent(data: QuotationFormValues): boolean {
+    const typed = data.new_customer;
+
+    return (
+        data.items.some((item) => !isBlankLine(item)) ||
+        data.customer_id !== '' ||
+        (typed !== undefined &&
+            Object.values(typed).some(
+                (value) => String(value).trim() !== '',
+            )) ||
+        data.title.trim() !== '' ||
+        (data.requirement_text ?? '').trim() !== '' ||
+        data.additional_charges.length > 0
+    );
+}
+
+/**
+ * The lines that are saved: untouched empty lines (such as one added to a
+ * group and left empty) are left out, unless they are all there is.
+ */
+function savedLines(items: QuotationFormItem[]): QuotationFormItem[] {
+    const kept = items.filter((item) => !isBlankLine(item));
+
+    return kept.length > 0 ? kept : items;
+}
+
 /** A custom line nobody has typed into yet. */
 function isBlankLine(item: QuotationFormItem): boolean {
     return (
@@ -5331,26 +6626,692 @@ function isBlankLine(item: QuotationFormItem): boolean {
     );
 }
 
-function importedToLine(line: ImportedLine): QuotationFormItem {
+/** A sheet picture (a base64 data URI from the server) as a File. */
+function pictureFromDataUri(uri: string | null | undefined): File | null {
+    const match = uri?.match(
+        /^data:(image\/[a-z+.-]+);base64,([A-Za-z0-9+/=]+)$/,
+    );
+
+    if (!match) {
+        return null;
+    }
+
+    try {
+        const binary = atob(match[2]);
+        const bytes = new Uint8Array(binary.length);
+
+        for (let index = 0; index < binary.length; index++) {
+            bytes[index] = binary.charCodeAt(index);
+        }
+
+        return new File([bytes], 'picture', { type: match[1] });
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Turns an imported row into a form line. A saved item is loaded from Items
+ * (specs, supply and extras); when that fails it becomes a typed line. A
+ * picture from the sheet or the dialog is uploaded like any other picture:
+ * the browser redraws it and the server keeps a clean copy.
+ */
+async function buildImportedLine(
+    line: ImportedLine,
+): Promise<{ item: QuotationFormItem; pictureFailed: boolean }> {
+    let item: QuotationFormItem;
+
     if (line.line_type === 'catalog') {
-        return {
+        item = {
             line_type: 'catalog',
             product_id: line.product_id,
             quantity: line.quantity,
             discount_percent: line.discount_percent,
         };
+    } else if (line.line_type === 'item') {
+        try {
+            item = {
+                ...lineFromItem(await fetchLibraryItem(line.item_id)),
+                quantity: line.quantity,
+                discount_percent: line.discount_percent,
+            };
+        } catch {
+            item = {
+                ...emptyCustomItem(),
+                name: line.name,
+                unit: line.unit ?? '',
+                quantity: line.quantity,
+                unit_price: line.unit_price,
+                tax_rate: line.tax_rate,
+                discount_percent: line.discount_percent,
+            };
+        }
+    } else {
+        item = {
+            ...emptyCustomItem(),
+            name: line.name,
+            description: line.description ?? '',
+            unit: line.unit ?? '',
+            quantity: line.quantity,
+            unit_price: line.unit_price,
+            tax_rate: line.tax_rate,
+            discount_percent: line.discount_percent,
+        };
     }
 
-    return {
-        ...emptyCustomItem(),
-        name: line.name,
-        description: line.description ?? '',
-        unit: line.unit ?? '',
-        quantity: line.quantity,
-        unit_price: line.unit_price,
-        tax_rate: line.tax_rate,
-        discount_percent: line.discount_percent,
+    const source = line.picture_file ?? pictureFromDataUri(line.picture);
+
+    if (!source) {
+        return { item, pictureFailed: false };
+    }
+
+    try {
+        const uploaded = await uploadQuotationPicture(source);
+
+        return {
+            item: { ...item, image_id: uploaded.id, image_url: uploaded.url },
+            pictureFailed: false,
+        };
+    } catch {
+        return { item, pictureFailed: true };
+    }
+}
+
+/**
+ * The strip above the form (prototype action bar): where the quotation
+ * stands, its layout and dates, what blocks it; Back to dashboard, More
+ * (Save draft, Generate quotation link, Download PDF) and Submit for approval.
+ */
+function QuotationStatusStrip({
+    saved,
+    number,
+    department,
+    layoutTitle,
+    issueDate,
+    validUntil,
+    autosave,
+    blocking,
+    busy,
+    canGenerateLink,
+    pdfDisabled,
+    onLayout,
+    onJump,
+    onSaveDraft,
+    onGenerateLink,
+    onDownloadPdf,
+    onSubmit,
+}: {
+    saved: boolean;
+    number?: string;
+    department: string | null;
+    layoutTitle: string;
+    issueDate: string;
+    validUntil: string;
+    autosave: AutosaveStatus;
+    blocking: number;
+    busy: boolean;
+    canGenerateLink: boolean;
+    pdfDisabled: boolean;
+    onLayout: () => void;
+    onJump: (id: string) => void;
+    onSaveDraft: () => void;
+    onGenerateLink: () => void;
+    onDownloadPdf: () => void;
+    onSubmit: () => void;
+}) {
+    return (
+        <div className="rounded-2xl border border-slate-200 bg-white text-sm shadow-sm">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-slate-600">
+                <span className="font-semibold text-slate-900">
+                    {saved ? (number ?? 'Draft') : 'Not saved yet'}
+                </span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                    {autosave.state === 'saving' ? 'Saving…' : 'Draft'}
+                </span>
+                {department && <span>{department}</span>}
+                <button
+                    type="button"
+                    className="hover:text-blue-700"
+                    onClick={onLayout}
+                >
+                    Layout:{' '}
+                    <span className="font-medium text-slate-900">
+                        {layoutTitle}
+                    </span>
+                </button>
+                <button
+                    type="button"
+                    className="hover:text-blue-700"
+                    onClick={() => onJump('quotation-dates')}
+                >
+                    Issued{' '}
+                    <span className="font-medium text-slate-900">
+                        {issueDate ? formatDate(issueDate) : '—'}
+                    </span>
+                </button>
+                <button
+                    type="button"
+                    className="hover:text-blue-700"
+                    onClick={() => onJump('quotation-dates')}
+                >
+                    Valid until{' '}
+                    <span className="font-medium text-slate-900">
+                        {validUntil ? formatDate(validUntil) : '—'}
+                    </span>
+                </button>
+                {blocking > 0 && (
+                    <button
+                        type="button"
+                        className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                        onClick={() => onJump('quotation-checks')}
+                    >
+                        Fix before submitting ({blocking})
+                    </button>
+                )}
+                {!saved && (
+                    <span className="text-xs text-slate-500">
+                        Not saved yet: needs a customer and one complete item.
+                    </span>
+                )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2.5">
+                <Button
+                    asChild
+                    variant="ghost"
+                    size="sm"
+                    className="text-slate-600"
+                >
+                    <Link href="/sales-executive">
+                        <ArrowLeft className="size-4" />
+                        Back to dashboard
+                    </Link>
+                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                            >
+                                More
+                                <ChevronDown className="size-4" />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-56">
+                            <DropdownMenuItem
+                                disabled={busy}
+                                onSelect={onSaveDraft}
+                            >
+                                <Save className="size-4" />
+                                Save draft
+                            </DropdownMenuItem>
+                            {canGenerateLink && (
+                                <DropdownMenuItem
+                                    disabled={busy}
+                                    onSelect={onGenerateLink}
+                                >
+                                    <Link2 className="size-4" />
+                                    Generate quotation link
+                                </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem
+                                disabled={busy || pdfDisabled}
+                                onSelect={onDownloadPdf}
+                            >
+                                <Download className="size-4" />
+                                Download PDF
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                                onSelect={() => onJump('quotation-actions')}
+                            >
+                                <ArrowDown className="size-4" />
+                                Totals and all actions
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                    <Button
+                        type="button"
+                        size="sm"
+                        className="bg-blue-600 text-white hover:bg-blue-700"
+                        disabled={busy}
+                        onClick={onSubmit}
+                    >
+                        <Send className="size-4" />
+                        Submit for approval
+                    </Button>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+/** An on/off switch with its label (From and signature). */
+function ToggleSwitch({
+    label,
+    checked,
+    disabled = false,
+    title,
+    onChange,
+}: {
+    label: string;
+    checked: boolean;
+    disabled?: boolean;
+    title?: string;
+    onChange: (value: boolean) => void;
+}) {
+    return (
+        <span
+            className={cn(
+                'flex items-center gap-2 text-sm text-slate-700',
+                disabled && 'opacity-60',
+            )}
+            title={title}
+        >
+            <button
+                type="button"
+                role="switch"
+                aria-checked={checked}
+                aria-label={label}
+                disabled={disabled}
+                onClick={() => onChange(!checked)}
+                className={cn(
+                    'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed',
+                    checked ? 'bg-blue-600' : 'bg-slate-300',
+                )}
+            >
+                <span
+                    className={cn(
+                        'inline-block size-4 rounded-full bg-white shadow transition-transform',
+                        checked ? 'translate-x-4' : 'translate-x-0.5',
+                    )}
+                />
+            </button>
+            {label}
+        </span>
+    );
+}
+
+function initialsOf(name: string): string {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+
+    return (
+        parts
+            .slice(0, 2)
+            .map((part) => part[0]?.toUpperCase() ?? '')
+            .join('') || '?'
+    );
+}
+
+const TERM_FIELDS = [
+    'issue_date',
+    'valid_until',
+    'payment_terms',
+    'delivery_terms',
+    'warranty_terms',
+    'notes',
+    'terms',
+];
+
+/** The Terms summary rows: the three terms always, the rest when filled. */
+function termsSummary(data: {
+    payment_terms: string;
+    delivery_terms: string;
+    warranty_terms: string;
+    notes: string;
+    terms: string;
+    issue_date: string;
+    valid_until: string;
+}): [string, string][] {
+    const days = data.valid_until
+        ? daysBetween(data.issue_date, data.valid_until)
+        : null;
+    const validity = !data.valid_until
+        ? ''
+        : days !== null && days >= 0
+          ? `${days} day${days === 1 ? '' : 's'} (until ${formatDate(data.valid_until)})`
+          : `Until ${formatDate(data.valid_until)}`;
+    const rows: [string, string][] = [
+        ['Payment', data.payment_terms.trim()],
+        ['Delivery', data.delivery_terms.trim()],
+        ['Warranty', data.warranty_terms.trim()],
+        ['Valid for', validity],
+    ];
+
+    if (data.notes.trim() !== '') {
+        rows.push(['Notes', data.notes.trim()]);
+    }
+
+    if (data.terms.trim() !== '') {
+        rows.push(['Other terms', data.terms.trim()]);
+    }
+
+    return rows;
+}
+
+type ActivityEvent = {
+    id: number;
+    text: string;
+    by: string | null;
+    at: string | null;
+};
+
+/** Activity (prototype): emails and history of a saved quotation. */
+function QuotationActivityCard({
+    emails,
+    history,
+    saved,
+}: {
+    emails: QuotationEmailRow[];
+    history: ActivityEvent[];
+    saved: boolean;
+}) {
+    return (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="text-base font-semibold text-slate-900">Activity</h2>
+            <h3 className="mt-3 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                Email history
+            </h3>
+            {emails.length === 0 ? (
+                <p className="mt-1 text-sm text-slate-500">
+                    No emails sent yet.
+                </p>
+            ) : (
+                <div className="mt-1">
+                    <EmailHistory emails={emails} />
+                </div>
+            )}
+            <h3 className="mt-4 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                History
+            </h3>
+            {history.length === 0 ? (
+                <p className="mt-1 text-sm text-slate-500">
+                    {saved
+                        ? 'Saved as a draft. Changes are listed here the next time you open it.'
+                        : 'Nothing yet.'}
+                </p>
+            ) : (
+                <ol className="mt-2 space-y-2 border-l border-slate-200 pl-4">
+                    {history.slice(0, 12).map((event) => (
+                        <li key={event.id} className="text-sm">
+                            <p className="text-slate-800">{event.text}</p>
+                            <p className="text-xs text-slate-500">
+                                {event.by ? `${event.by} · ` : ''}
+                                {formatDateTime(event.at)}
+                            </p>
+                        </li>
+                    ))}
+                </ol>
+            )}
+        </section>
+    );
+}
+
+type TypedCustomer = {
+    name: string;
+    phone: string;
+    company: string;
+    email: string;
+    billing_address: string;
+    tax_number: string;
+    city: string;
+    state: string;
+    country: string;
+    postal_code: string;
+};
+
+const EMPTY_TYPED_CUSTOMER: TypedCustomer = {
+    name: '',
+    phone: '',
+    company: '',
+    email: '',
+    billing_address: '',
+    tax_number: '',
+    city: '',
+    state: '',
+    country: '',
+    postal_code: '',
+};
+
+/** A typed customer has what saving needs: a name and a 7–15 digit phone. */
+function typedCustomerReady(values: TypedCustomer | undefined): boolean {
+    if (!values) {
+        return false;
+    }
+
+    const digits = values.phone.replace(/\D/g, '').length;
+
+    return values.name.trim() !== '' && digits >= 7 && digits <= 15;
+}
+
+/** The typed customer as the preview shows it; nothing when all blank. */
+function typedPreviewCustomer(
+    values: TypedCustomer | undefined,
+):
+    | Partial<Record<keyof TypedCustomer | 'contact_person', string | null>>
+    | undefined {
+    if (
+        !values ||
+        Object.values(values).every((value) => value.trim() === '')
+    ) {
+        return undefined;
+    }
+
+    return Object.fromEntries(
+        Object.entries(values).map(([key, value]) => [
+            key,
+            value.trim() === '' ? null : value.trim(),
+        ]),
+    );
+}
+
+/**
+ * Type a new customer on the form (D11, prototype step 1). What you type
+ * goes into the quotation's own customer details and its preview only.
+ * It reaches Customers only through Save customer.
+ */
+function TypedCustomerFields({
+    values,
+    onChange,
+    errors,
+    onSaved,
+    canSave,
+}: {
+    values: TypedCustomer;
+    onChange: (values: TypedCustomer) => void;
+    errors: Record<string, string | undefined>;
+    /** Save customer: the saved (or phone-matched) customer is picked. */
+    onSaved: (customer: QuotationCustomer) => void;
+    canSave: boolean;
+}) {
+    const [addressOpen, setAddressOpen] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
+    const [saveMessage, setSaveMessage] = useState<string | null>(null);
+    const ready = typedCustomerReady(values);
+
+    // Only this button adds the customer to Customers (never a save of the
+    // quotation). A saved customer with the same phone is used instead.
+    const save = async () => {
+        if (!ready || saving) {
+            return;
+        }
+
+        setSaving(true);
+        setSaveErrors({});
+        setSaveMessage(null);
+
+        try {
+            const response = await fetch('/sales-executive/customers/json', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-XSRF-TOKEN': xsrfToken(),
+                },
+                body: JSON.stringify(
+                    Object.fromEntries(
+                        Object.entries(values)
+                            .map(([key, value]) => [key, value.trim()])
+                            .filter(([, value]) => value !== ''),
+                    ),
+                ),
+            });
+            const body = (await response.json().catch(() => ({}))) as {
+                data?: QuotationCustomer;
+                message?: string;
+                matched?: boolean;
+                errors?: Record<string, string[]>;
+            };
+
+            if (response.ok && body.data) {
+                toast.success(
+                    body.matched
+                        ? (body.message ??
+                              'A saved customer has this phone, so it is used.')
+                        : `${body.data.name} was saved to Customers.`,
+                );
+                onSaved(body.data);
+
+                return;
+            }
+
+            if (body.errors) {
+                setSaveErrors(
+                    Object.fromEntries(
+                        Object.entries(body.errors).map(([key, list]) => [
+                            key,
+                            list[0] ?? '',
+                        ]),
+                    ),
+                );
+            }
+
+            setSaveMessage(
+                response.status === 403
+                    ? 'You may not add customers.'
+                    : (body.message ?? 'The customer could not be saved.'),
+            );
+        } catch {
+            setSaveMessage('No connection. Try Save customer again.');
+        } finally {
+            setSaving(false);
+        }
     };
+    const fieldError = (key: keyof TypedCustomer) =>
+        errors[key] ?? saveErrors[key];
+    const addressError = (
+        [
+            'billing_address',
+            'tax_number',
+            'city',
+            'state',
+            'country',
+            'postal_code',
+        ] as const
+    ).some((key) => errors[key]);
+
+    const field = (
+        key: keyof TypedCustomer,
+        label: string,
+        options: { type?: string; required?: boolean; wide?: boolean } = {},
+    ) => (
+        <div className={options.wide ? 'sm:col-span-2' : undefined}>
+            <Label htmlFor={`typed-customer-${key}`}>
+                {label}
+                {options.required && <span className="text-red-600"> *</span>}
+            </Label>
+            <Input
+                id={`typed-customer-${key}`}
+                type={options.type ?? 'text'}
+                value={values[key]}
+                onChange={(event) =>
+                    onChange({ ...values, [key]: event.target.value })
+                }
+                className="mt-1 h-11 border-slate-300"
+                aria-invalid={Boolean(fieldError(key))}
+                autoComplete="off"
+            />
+            {fieldError(key) && (
+                <p className="mt-1 text-sm text-red-600">{fieldError(key)}</p>
+            )}
+        </div>
+    );
+
+    return (
+        <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+                {field('name', 'Customer name', { required: true })}
+                {field('phone', 'Phone', { type: 'tel', required: true })}
+                {field('company', 'Company')}
+                {field('email', 'Email', { type: 'email' })}
+            </div>
+            <button
+                type="button"
+                className="flex items-center gap-1 text-sm font-medium text-blue-700"
+                aria-expanded={addressOpen || addressError}
+                onClick={() => setAddressOpen((open) => !open)}
+            >
+                <ChevronDown
+                    className={cn(
+                        'size-4 transition-transform',
+                        !(addressOpen || addressError) && '-rotate-90',
+                    )}
+                />
+                Address and GST
+            </button>
+            {(addressOpen || addressError) && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                    {field('billing_address', 'Billing address', {
+                        wide: true,
+                    })}
+                    {field('tax_number', 'GST / tax number')}
+                    {field('city', 'City')}
+                    {field('state', 'State')}
+                    {field('country', 'Country')}
+                    {field('postal_code', 'Postal code')}
+                </div>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+                <p className="min-w-0 flex-1 text-xs text-slate-500">
+                    Goes into this quotation and its preview only. It is not
+                    added to Customers
+                    {canSave ? ' unless you press Save customer' : ''}.
+                </p>
+                {canSave && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                        disabled={!ready || saving}
+                        title={
+                            ready
+                                ? 'Add this customer to Customers'
+                                : 'Needs a name and a phone of 7 to 15 digits'
+                        }
+                        onClick={() => void save()}
+                    >
+                        {saving ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                            <UserPlus className="size-3.5" />
+                        )}
+                        {saving ? 'Saving…' : 'Save customer'}
+                    </Button>
+                )}
+            </div>
+            {saveMessage && (
+                <p role="alert" className="text-sm text-red-600">
+                    {saveMessage}
+                </p>
+            )}
+        </div>
+    );
 }
 
 type AutosaveStatus =
@@ -5368,11 +7329,14 @@ function xsrfToken(): string {
 
 /** A customer and at least one line, with every line complete. */
 function isReadyToAutosave(data: QuotationFormValues): boolean {
-    if (data.customer_id === '' || data.items.length === 0) {
+    if (
+        (data.customer_id === '' && !typedCustomerReady(data.new_customer)) ||
+        data.items.length === 0
+    ) {
         return false;
     }
 
-    return data.items.every((item) => {
+    return savedLines(data.items).every((item) => {
         if (Number(item.quantity) < 1) {
             return false;
         }

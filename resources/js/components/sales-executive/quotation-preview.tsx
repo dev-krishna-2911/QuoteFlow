@@ -26,11 +26,13 @@ export function QuotationPreviewCard({
     quotation,
     company,
     onHandEdit,
+    handEditBusy = false,
 }: {
     quotation: QuotationDocumentData;
     company: QuotationDocumentCompany;
-    /** Edit manually (E4); only for a saved draft. */
+    /** Edit on the page (E4): the form saves the draft, then opens the editor. */
     onHandEdit?: () => void;
+    handEditBusy?: boolean;
 }) {
     const [open, setOpen] = useState(true);
     const [fullSize, setFullSize] = useState(false);
@@ -57,14 +59,15 @@ export function QuotationPreviewCard({
                     {onHandEdit && (
                         <Button
                             type="button"
-                            variant="ghost"
+                            variant="outline"
                             size="sm"
-                            className="text-slate-600"
+                            className="border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 hover:text-blue-800"
                             onClick={onHandEdit}
-                            title="Type anything on the page itself"
+                            disabled={handEditBusy}
+                            title="Type anything on the quotation itself, then Save. The draft is saved first."
                         >
                             <PenLine className="size-4" />
-                            Edit manually
+                            {handEditBusy ? 'Saving…' : 'Edit on the page'}
                         </Button>
                     )}
                     <Button
@@ -99,7 +102,7 @@ export function QuotationPreviewCard({
             {open && (
                 <div
                     id="quotation-live-preview"
-                    className="mt-4 max-h-[60vh] overflow-y-auto rounded-lg border border-slate-200 bg-slate-100"
+                    className="mt-4 max-h-[60vh] min-h-[24rem] overflow-x-hidden overflow-y-auto rounded-lg border border-slate-200 bg-slate-100 xl:h-[calc(100vh-15rem)] xl:max-h-none"
                 >
                     <ScaledPage>
                         <QuotationDocument

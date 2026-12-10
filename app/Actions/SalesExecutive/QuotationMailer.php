@@ -33,6 +33,30 @@ class QuotationMailer
         ], $url, 'Review the quotation', $sender);
     }
 
+    /**
+     * A copy of an approval request, for information, to an address that is
+     * not an approver. It has no review link: only approvers can act on it.
+     *
+     * @param  list<User>  $approvers
+     */
+    public function approvalCopy(Quotation $quotation, string $address, array $approvers, User $sender, ?string $message, bool $attachPdf): QuotationEmail
+    {
+        $names = implode(', ', array_map(fn (User $approver): string => $approver->name, $approvers));
+        $note = $names === ''
+            ? $sender->name.' sent this quotation for approval and shared it with you for your information.'
+            : $sender->name.' asked '.$names.' to approve this quotation. This copy is for your information.';
+
+        return $this->queue($quotation, [
+            'kind' => QuotationEmail::KIND_APPROVAL_COPY,
+            'to_email' => $address,
+            'to_name' => null,
+            'subject' => 'For information: '.$quotation->quotation_number.' sent for approval'.$this->customerSuffix($quotation),
+            'message' => $message === null ? $note : $note."\n\n".$message,
+            'attachment' => $attachPdf ? QuotationEmail::ATTACH_PDF : QuotationEmail::ATTACH_NONE,
+            'sent_by' => $sender->id,
+        ], null, null, $sender);
+    }
+
     /** "Approved" notice to the person who submitted the quotation. */
     public function approved(Quotation $quotation, User $approver): ?QuotationEmail
     {

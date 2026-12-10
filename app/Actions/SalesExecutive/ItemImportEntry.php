@@ -1,0 +1,52 @@
+<?php
+
+namespace App\Actions\SalesExecutive;
+
+use App\Models\Item;
+
+/** One Items row of an import, while it is read and checked (ItemImporter). */
+final class ItemImportEntry
+{
+    /** @var 'new'|'update'|'skip'|'error' */
+    public string $status = 'new';
+
+    /** @var list<string> */
+    public array $reasons = [];
+
+    public int $specCount = 0;
+
+    /** @var list<array<string, mixed>> Sub-products; "file_child" names another entry. */
+    public array $subs = [];
+
+    public bool $hasSpecs = false;
+
+    public bool $hasSubs = false;
+
+    /**
+     * @param  array<string, mixed>  $input  The editor's input for ItemLibrary::normalize().
+     */
+    public function __construct(
+        public readonly string $key,
+        public readonly int $row,
+        public readonly string $name,
+        public readonly ?string $code,
+        public array $input,
+        public readonly ?Item $existing,
+    ) {}
+
+    /**
+     * @return array{row: int, name: string, code: ?string, status: 'new'|'update'|'skip'|'error', reasons: list<string>, specs: int, subs: int}
+     */
+    public function toArray(): array
+    {
+        return [
+            'row' => $this->row,
+            'name' => $this->name,
+            'code' => $this->code,
+            'status' => $this->status,
+            'reasons' => $this->reasons,
+            'specs' => $this->specCount,
+            'subs' => count($this->subs),
+        ];
+    }
+}

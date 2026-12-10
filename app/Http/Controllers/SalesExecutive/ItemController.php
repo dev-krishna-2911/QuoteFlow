@@ -78,6 +78,7 @@ class ItemController extends Controller
             'specFilters' => array_column($parsed['filters'], 'label'),
             'abilities' => [
                 'manage' => $this->canManage($request),
+                'import' => $this->canManage($request) && $this->context->featureEnabled($request, Feature::CSV_IMPORT),
                 'quote' => $this->context->can($request, SalesExecutivePermissions::QUOTATIONS_CREATE, Feature::MANUAL_QUOTATION_CREATION),
             ],
         ]);
