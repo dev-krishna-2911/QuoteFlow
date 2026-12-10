@@ -1326,6 +1326,7 @@ Each step is its own migration, tests and browser check.
 - **Known bugs or blockers:**
     - No SMTP yet: emails are written to the log (`MAIL_MAILER=log`) and need a queue worker (`QUEUE_CONNECTION=database`).
     - PhpSpreadsheet is approved (2026-12-10) but not installed. `composer require phpoffice/phpspreadsheet` fails on this machine inside Composer 2.9.5 while it fetches security advisories ("Undefined array key \"url\"" in CurlDownloader). Installing with `--no-security-blocking` was refused by the session's safety check, so it waits for the user. Word stays unsupported (PHPWord was not approved).
-    - The app runs in UTC, so the default issue date can be a day behind India time before 05:30 (needs a decision).
+    - The app runs in UTC, so the default issue date can be a day behind India time before 05:30. **Decided 2026-12-10: keep UTC.**
+    - CSV exports put `'` before values starting with `= + - @`, phone numbers included. **Decided 2026-12-10: keep it** (formula-injection safety).
     - In a browser set to dark mode, form labels and older dialogs turn faint on white cards (the theme's colour tokens; not caused by this work).
 - **Exact next task:** **Item 7, Excel import**, once PhpSpreadsheet is installed. That covers lines (E5), items (P7.7) and the customer from the import file. Nothing else is left from the prototype.
