@@ -56,6 +56,7 @@ test('MVP feature keys are stable and canonical', function () {
         'CSV_IMPORT',
         'CSV_EXPORT',
         'MANUAL_QUOTATION_CREATION',
+        'QUOTATION_EMAIL',
     ]);
     expect(Feature::normalize('csv_import'))->toBe('CSV_IMPORT');
     expect(Feature::isValid('CSV_IMPORT'))->toBeTrue();
@@ -400,7 +401,7 @@ test('feature management page renders real departments + MVP features + history'
         ->assertOk()
         ->assertInertia(fn ($page) => $page
             ->component('super-admin/features/index')
-            ->has('mvpFeatures', 7)
+            ->has('mvpFeatures', 8)
             ->has('employeeFeatures')
             ->has('departmentPermissions')
             ->has('employeePermissions')
@@ -526,7 +527,7 @@ test('selected department shows its saved permission values, not defaults', func
             ->where('departmentPermissions.0.features.ERP_API_INTEGRATION.enabled', false)
             ->where('departmentPermissions.0.features.DEPARTMENT_ACTIVE.enabled', true)
             ->where('filters.feature_search', 'csv')
-            ->has('mvpFeatures', 7));
+            ->has('mvpFeatures', 8));
 });
 
 test('department status reflected on the feature page after an entitlement change', function () {

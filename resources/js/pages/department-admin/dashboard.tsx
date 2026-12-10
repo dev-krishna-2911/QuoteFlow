@@ -5,6 +5,7 @@ import { CSVImportModal } from '@/components/department-admin/csv-import-modal';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatDateTime } from '@/lib/format';
 
 type Dept = {
     id: number;
@@ -207,7 +208,7 @@ export default function DepartmentAdminDashboard({
                                     <span className="text-slate-500">
                                         {e.actor ?? 'system'} · {e.result}
                                         {e.createdAt
-                                            ? ` · ${new Date(e.createdAt).toLocaleString()}`
+                                            ? ` · ${formatDateTime(e.createdAt)}`
                                             : ''}
                                     </span>
                                 </div>

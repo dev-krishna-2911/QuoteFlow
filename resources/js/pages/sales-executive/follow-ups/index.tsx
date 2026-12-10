@@ -2,6 +2,14 @@ import { Head, Link, router, useForm } from '@inertiajs/react';
 import { CalendarClock, CheckCircle2, Search } from 'lucide-react';
 import { useState } from 'react';
 import { SalesEmptyState } from '@/components/sales-executive/empty-state';
+import {
+    FollowUpsDue,
+    localToday,
+} from '@/components/sales-executive/follow-ups-due';
+import type {
+    DueCounts,
+    DueRow,
+} from '@/components/sales-executive/follow-ups-due';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import { SalesPagination } from '@/components/sales-executive/pagination';
 import { SalesStatusBadge } from '@/components/sales-executive/status-badge';
@@ -55,14 +63,25 @@ type Paginated<T> = {
 
 export default function FollowUpsIndex({
     department,
+    due,
+    dueCounts,
+    types,
     followUps,
     filters,
     abilities,
 }: {
     department: { id: number; name: string; code: string | null };
+    due: DueRow[];
+    dueCounts: DueCounts;
+    types: Record<string, string>;
     followUps: Paginated<FollowUpRow>;
     filters: { search: string; status: string; overdue: boolean };
-    abilities: { record: boolean; updateStatus: boolean };
+    abilities: {
+        record: boolean;
+        updateStatus: boolean;
+        leads: boolean;
+        manageLeads: boolean;
+    };
 }) {
     const [search, setSearch] = useState(filters.search);
     const [status, setStatus] = useState(filters.status);
@@ -101,7 +120,14 @@ export default function FollowUpsIndex({
             <div className="flex flex-col gap-6">
                 <SalesPageHeading
                     title="Follow-ups"
-                    description={`${department.name} quotations awaiting approval or a customer response`}
+                    description={`${department.name}: ${abilities.leads ? 'lead and quotation' : 'quotation'} follow-ups, and quotations awaiting a response`}
+                />
+
+                <FollowUpsDue
+                    rows={due}
+                    counts={dueCounts}
+                    canRecord={abilities.record}
+                    canManageLeads={abilities.manageLeads}
                 />
 
                 <Card className="rounded-2xl border-slate-200 bg-white shadow-sm">
@@ -390,6 +416,7 @@ export default function FollowUpsIndex({
                     }
                 }}
                 canUpdateStatus={abilities.updateStatus}
+                types={types}
             />
         </>
     );
@@ -399,15 +426,19 @@ function RecordFollowUpDialog({
     quotation,
     onOpenChange,
     canUpdateStatus,
+    types,
 }: {
     quotation: FollowUpRow | null;
     onOpenChange: (open: boolean) => void;
     canUpdateStatus: boolean;
+    types: Record<string, string>;
 }) {
     const form = useForm({
         quotation_id: quotation?.id ?? 0,
         note: '',
-        follow_up_at: new Date().toISOString().slice(0, 10),
+        type: 'call',
+        follow_up_at: localToday(),
+        follow_up_time: '',
         status: '',
     });
 
@@ -453,20 +484,76 @@ function RecordFollowUpDialog({
                             </p>
                         )}
                     </div>
-                    <div>
-                        <Label htmlFor="follow-up-date">Follow-up date</Label>
-                        <Input
-                            id="follow-up-date"
-                            type="date"
-                            value={form.data.follow_up_at}
-                            onChange={(event) =>
-                                form.setData('follow_up_at', event.target.value)
-                            }
-                            className="mt-1 h-10 border-slate-300"
-                        />
-                        {form.errors.follow_up_at && (
-                            <p className="mt-1 text-sm text-red-600">
-                                {form.errors.follow_up_at}
+                    <div className="grid gap-3 sm:grid-cols-3">
+                        <div>
+                            <Label htmlFor="follow-up-type">Type</Label>
+                            <Select
+                                value={form.data.type}
+                                onValueChange={(value) =>
+                                    form.setData('type', value)
+                                }
+                            >
+                                <SelectTrigger
+                                    id="follow-up-type"
+                                    className="mt-1 h-10 border-slate-300"
+                                >
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {Object.entries(types).map(
+                                        ([value, label]) => (
+                                            <SelectItem
+                                                key={value}
+                                                value={value}
+                                            >
+                                                {label}
+                                            </SelectItem>
+                                        ),
+                                    )}
+                                </SelectContent>
+                            </Select>
+                        </div>
+                        <div>
+                            <Label htmlFor="follow-up-date">
+                                Follow-up date
+                            </Label>
+                            <Input
+                                id="follow-up-date"
+                                type="date"
+                                value={form.data.follow_up_at}
+                                onChange={(event) =>
+                                    form.setData(
+                                        'follow_up_at',
+                                        event.target.value,
+                                    )
+                                }
+                                className="mt-1 h-10 border-slate-300"
+                            />
+                        </div>
+                        <div>
+                            <Label htmlFor="follow-up-time">
+                                Time (optional)
+                            </Label>
+                            <Input
+                                id="follow-up-time"
+                                type="time"
+                                value={form.data.follow_up_time}
+                                onChange={(event) =>
+                                    form.setData(
+                                        'follow_up_time',
+                                        event.target.value,
+                                    )
+                                }
+                                className="mt-1 h-10 border-slate-300"
+                            />
+                        </div>
+                        {(form.errors.follow_up_at ||
+                            form.errors.follow_up_time ||
+                            form.errors.type) && (
+                            <p className="text-sm text-red-600 sm:col-span-3">
+                                {form.errors.follow_up_at ??
+                                    form.errors.follow_up_time ??
+                                    form.errors.type}
                             </p>
                         )}
                     </div>

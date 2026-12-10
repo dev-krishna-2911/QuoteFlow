@@ -2,6 +2,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { formatDateTime } from '@/lib/format';
 import type { DepartmentOption } from '@/types/super-admin';
 
 export type FeatureHistoryRow = {
@@ -217,9 +218,7 @@ export function FeatureHistoryTable({
                                     >
                                         <td className="px-3 py-3 text-xs text-slate-500">
                                             {row.timestamp
-                                                ? new Date(
-                                                      row.timestamp,
-                                                  ).toLocaleString()
+                                                ? formatDateTime(row.timestamp)
                                                 : '—'}
                                         </td>
                                         <td className="px-3 py-3 font-medium text-slate-900">

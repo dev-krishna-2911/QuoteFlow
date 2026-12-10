@@ -41,6 +41,10 @@ class SalesExecutivePermissions
 
     public const ERP_SYNC = 'sales_executive.integrations.erp';
 
+    public const LEADS_VIEW = 'sales_executive.leads.view';
+
+    public const LEADS_MANAGE = 'sales_executive.leads.manage';
+
     /** @return array<string, string> slug => human name */
     public static function all(): array
     {
@@ -61,6 +65,8 @@ class SalesExecutivePermissions
             self::REPORTS_EXPORT => 'Export sales reports',
             self::QUOTATION_LINKS_MANAGE => 'Manage secure quotation links',
             self::ERP_SYNC => 'Run ERP/API integration operations',
+            self::LEADS_VIEW => 'View leads',
+            self::LEADS_MANAGE => 'Create and update leads',
         ];
     }
 }

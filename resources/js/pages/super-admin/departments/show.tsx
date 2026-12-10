@@ -6,6 +6,7 @@ import Heading from '@/components/heading';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatDateTime } from '@/lib/format';
 import type {
     AuditLog,
     Department,
@@ -104,9 +105,7 @@ export default function DepartmentShow({
                                     Created:
                                 </span>{' '}
                                 {department.createdAt
-                                    ? new Date(
-                                          department.createdAt,
-                                      ).toLocaleString()
+                                    ? formatDateTime(department.createdAt)
                                     : '—'}
                             </p>
                             <p>
@@ -241,9 +240,7 @@ export default function DepartmentShow({
                                     </span>{' '}
                                     · {event.actor ?? 'system'} ·{' '}
                                     {event.createdAt
-                                        ? new Date(
-                                              event.createdAt,
-                                          ).toLocaleString()
+                                        ? formatDateTime(event.createdAt)
                                         : ''}
                                 </div>
                             ))

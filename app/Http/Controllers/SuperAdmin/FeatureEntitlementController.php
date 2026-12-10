@@ -33,6 +33,7 @@ class FeatureEntitlementController extends Controller
         Feature::CSV_IMPORT,
         Feature::CSV_EXPORT,
         Feature::MANUAL_QUOTATION_CREATION,
+        Feature::QUOTATION_EMAIL,
     ];
 
     public function index(Request $request, FeatureEntitlementService $featureEntitlements): Response

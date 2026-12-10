@@ -5,6 +5,7 @@ import Heading from '@/components/heading';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatDateTime } from '@/lib/format';
 import type { DepartmentOption, MembershipStatus } from '@/types/super-admin';
 
 type AdminDetail = {
@@ -108,9 +109,7 @@ export default function AdminShow({
                                     Assigned:
                                 </span>{' '}
                                 {admin.assignedAt
-                                    ? new Date(
-                                          admin.assignedAt,
-                                      ).toLocaleString()
+                                    ? formatDateTime(admin.assignedAt)
                                     : '—'}
                             </p>
                         </CardContent>
@@ -192,9 +191,7 @@ export default function AdminShow({
                                     </span>{' '}
                                     · {event.actor_label ?? 'system'} ·{' '}
                                     {event.created_at
-                                        ? new Date(
-                                              event.created_at,
-                                          ).toLocaleString()
+                                        ? formatDateTime(event.created_at)
                                         : ''}
                                 </div>
                             ))

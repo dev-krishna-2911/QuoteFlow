@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { formatDate } from '@/lib/format';
 import type {
     AdminSummary,
     DepartmentOption,
@@ -155,9 +156,7 @@ export default function AdminsIndex({
                                             </td>
                                             <td>
                                                 {a.assignedAt
-                                                    ? new Date(
-                                                          a.assignedAt,
-                                                      ).toLocaleDateString()
+                                                    ? formatDate(a.assignedAt)
                                                     : '—'}
                                             </td>
                                             <td className="space-x-2 whitespace-nowrap">

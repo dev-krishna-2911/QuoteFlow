@@ -38,7 +38,7 @@ class DepartmentAdminController extends Controller
                 'totalProducts' => $this->countTable('products', fn ($q) => $q->where('department_id', $department->id)),
                 'totalCustomers' => $this->countTable('customers', fn ($q) => $q->where('department_id', $department->id)),
                 'totalQuotations' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)),
-                'pendingApproval' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'pending')),
+                'pendingApproval' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'pending_approval')),
                 'approved' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'approved')),
                 'approvedQuotations' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'approved')),
                 'rejected' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'rejected')),

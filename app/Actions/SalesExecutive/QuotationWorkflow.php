@@ -3,6 +3,7 @@
 namespace App\Actions\SalesExecutive;
 
 use App\Models\Quotation;
+use App\Models\User;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -11,20 +12,61 @@ use Illuminate\Validation\ValidationException;
  */
 class QuotationWorkflow
 {
-    public function submit(Quotation $quotation): void
+    /**
+     * Draft → Pending Approval. The chosen approver and the message are kept;
+     * an earlier return comment and approval are cleared.
+     */
+    public function submit(Quotation $quotation, ?User $submitter = null, ?User $approver = null, ?string $message = null): void
     {
         $this->transition($quotation, [Quotation::STATUS_DRAFT], Quotation::STATUS_PENDING_APPROVAL);
+        $quotation->forceFill([
+            'approver_id' => $approver?->id,
+            'submitted_by' => $submitter?->id,
+            'submitted_at' => now(),
+            'submit_message' => $message,
+            'approved_by' => null,
+            'approved_at' => null,
+            'returned_by' => null,
+            'returned_at' => null,
+            'return_comment' => null,
+        ])->save();
     }
 
-    public function approve(Quotation $quotation): void
+    public function approve(Quotation $quotation, ?User $approver = null): void
     {
+        $this->refuseOwnApproval($quotation, $approver);
         $this->transition($quotation, [Quotation::STATUS_PENDING_APPROVAL, Quotation::STATUS_REJECTED], Quotation::STATUS_APPROVED);
-        $quotation->forceFill(['approved_at' => now()])->save();
+        $quotation->forceFill(['approved_at' => now(), 'approved_by' => $approver?->id])->save();
     }
 
-    public function reject(Quotation $quotation): void
+    public function reject(Quotation $quotation, ?User $approver = null): void
     {
+        $this->refuseOwnApproval($quotation, $approver);
         $this->transition($quotation, [Quotation::STATUS_PENDING_APPROVAL], Quotation::STATUS_REJECTED);
+    }
+
+    /**
+     * Pending Approval → Draft with a required comment, shown on the draft (D6).
+     */
+    public function returnToDraft(Quotation $quotation, User $approver, string $comment): void
+    {
+        $this->refuseOwnApproval($quotation, $approver);
+        $this->transition($quotation, [Quotation::STATUS_PENDING_APPROVAL], Quotation::STATUS_DRAFT);
+        $quotation->forceFill([
+            'returned_by' => $approver->id,
+            'returned_at' => now(),
+            'return_comment' => $comment,
+        ])->save();
+    }
+
+    /**
+     * Pending Approval or Approved → Draft, so the salesman can change it.
+     * An approval is cleared: the quotation needs approval again.
+     */
+    public function unlock(Quotation $quotation): void
+    {
+        $this->transition($quotation, [Quotation::STATUS_PENDING_APPROVAL, Quotation::STATUS_APPROVED], Quotation::STATUS_DRAFT);
+        $quotation->forceFill(['approved_at' => null, 'approved_by' => null])->save();
     }
 
     public function send(Quotation $quotation): void
@@ -56,6 +98,15 @@ class QuotationWorkflow
                 'status' => 'That status cannot be set from the follow-up workflow.',
             ]),
         };
+    }
+
+    private function refuseOwnApproval(Quotation $quotation, ?User $approver): void
+    {
+        if ($approver instanceof User && $quotation->isOwnedBy($approver->id)) {
+            throw ValidationException::withMessages([
+                'status' => 'You created this quotation, so you cannot approve it.',
+            ]);
+        }
     }
 
     /**

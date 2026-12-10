@@ -3,6 +3,7 @@ import Heading from '@/components/heading';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatDateTime } from '@/lib/format';
 import type { AuditLog } from '@/types/super-admin';
 
 export default function AuditShow({ log }: { log: AuditLog }) {
@@ -63,7 +64,7 @@ export default function AuditShow({ log }: { log: AuditLog }) {
                         <p>
                             <span className="text-muted-foreground">When:</span>{' '}
                             {log.createdAt
-                                ? new Date(log.createdAt).toLocaleString()
+                                ? formatDateTime(log.createdAt)
                                 : '—'}
                         </p>
                         <div>

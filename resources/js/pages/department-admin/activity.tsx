@@ -2,6 +2,7 @@ import { Head } from '@inertiajs/react';
 import Heading from '@/components/heading';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatDateTime } from '@/lib/format';
 
 type Dept = { id: number; name: string; code: string | null; status: string };
 
@@ -63,9 +64,7 @@ export default function DepartmentAdminActivity({
                                             {e.result}
                                         </Badge>
                                         {e.created_at
-                                            ? new Date(
-                                                  e.created_at,
-                                              ).toLocaleString()
+                                            ? formatDateTime(e.created_at)
                                             : ''}
                                     </span>
                                 </div>

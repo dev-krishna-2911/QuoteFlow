@@ -61,6 +61,8 @@ class ProfileController extends Controller
             ],
             'abilities' => [
                 'update' => $this->context->can($request, SalesExecutivePermissions::DASHBOARD_VIEW),
+                // P12: the link to what prints on quotations (P5); not for approvers.
+                'quotationProfile' => $this->context->can($request, SalesExecutivePermissions::QUOTATIONS_CREATE),
             ],
         ]);
     }

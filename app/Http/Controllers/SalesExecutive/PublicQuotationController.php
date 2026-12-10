@@ -3,18 +3,23 @@
 namespace App\Http\Controllers\SalesExecutive;
 
 use App\Actions\SalesExecutive\CompanyProfile;
+use App\Actions\SalesExecutive\QuotationImageStore;
 use App\Actions\SalesExecutive\QuotationPdfRenderer;
 use App\Actions\SuperAdmin\RecordAuditLog;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\Quotation;
 use App\Models\QuotationAdditionalCharge;
+use App\Models\QuotationGroup;
+use App\Models\QuotationImage;
+use App\Models\QuotationLayout;
 use App\Models\QuotationLink;
 use App\Models\QuotationViewLog;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Public, unauthenticated quotation view behind an unguessable hashed token.
@@ -26,7 +31,22 @@ class PublicQuotationController extends Controller
         private readonly CompanyProfile $companyProfile,
         private readonly QuotationPdfRenderer $pdfRenderer,
         private readonly RecordAuditLog $auditLog,
+        private readonly QuotationImageStore $images,
     ) {}
+
+    /**
+     * A picture on a shared quotation: only while the link is usable, and
+     * only pictures that quotation uses. Photos are never served when its
+     * pictures are hidden; the pages of its layout design always are.
+     */
+    public function image(string $token, QuotationImage $image): StreamedResponse
+    {
+        $quotation = $this->resolveLink($token)->quotation;
+
+        abort_unless($quotation->usesImage($image->id, respectHidden: true), 404);
+
+        return $this->images->response($image, revalidate: true);
+    }
 
     public function show(Request $request, string $token): Response
     {
@@ -37,13 +57,14 @@ class PublicQuotationController extends Controller
         $quotation = $link->quotation->loadMissing([
             'customer',
             'items',
+            'groups',
             'additionalCharges',
             'department',
             'assignedExecutive:id,name,email',
         ]);
 
         return Inertia::render('public/quotation', [
-            'quotation' => $this->publicPayload($quotation),
+            'quotation' => $this->publicPayload($quotation, $token),
             'company' => [
                 ...$this->companyProfile->get(),
                 'department' => $quotation->department?->name,
@@ -139,9 +160,24 @@ class PublicQuotationController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function publicPayload(Quotation $quotation): array
+    private function publicPayload(Quotation $quotation, string $token): array
     {
+        $quotation->loadMissing(['items', 'groups']);
+        $groupSubtotals = $quotation->groupSubtotals();
+        /** @var array<int, int> $positions */
+        $positions = $quotation->items->pluck('id')->flip()->all();
+        // Picture links work only through this share link, and not at all when pictures are hidden.
+        $imageUrl = fn (?int $imageId): ?string => $imageId === null || $quotation->hide_images
+            ? null
+            : route('quotations.public.image', ['token' => $token, 'image' => $imageId]);
+
         return [
+            'groups' => $quotation->groups->map(fn (QuotationGroup $group): array => [
+                'id' => $group->id,
+                'name' => $group->name,
+                'subtotal' => $groupSubtotals[$group->id] ?? 0.0,
+                'image_url' => $imageUrl($group->image_id),
+            ])->values()->all(),
             'number' => $quotation->quotation_number,
             'title' => $quotation->title,
             'status' => $quotation->status,
@@ -149,6 +185,7 @@ class PublicQuotationController extends Controller
             'currency' => $quotation->currency ?: 'USD',
             'issue_date' => $quotation->issue_date->toDateString(),
             'valid_until' => $quotation->valid_until?->toDateString(),
+            'validity_days' => $quotation->validityDays(),
             'subtotal' => round((float) $quotation->subtotal, 2),
             'discount_total' => round((float) $quotation->discount_total, 2),
             'additional_charges_total' => round((float) $quotation->additional_charges_total, 2),
@@ -160,9 +197,37 @@ class PublicQuotationController extends Controller
             'payment_terms' => $quotation->payment_terms,
             'delivery_terms' => $quotation->delivery_terms,
             'warranty_terms' => $quotation->warranty_terms,
+            'hide_images' => $quotation->hide_images,
+            'show_comparison' => $quotation->show_comparison,
+            // Hand edits (E4) replace the generated page here too; read back as clean runs.
+            'manual' => $quotation->isHandEdited() ? QuotationController::handEditsPayload($quotation) : null,
+            'from' => [
+                ...$quotation->fromDetails($this->companyProfile->get()),
+                'signature_url' => ($signature = $quotation->signatureImageId()) === null
+                    ? null
+                    : route('quotations.public.image', ['token' => $token, 'image' => $signature]),
+            ],
+            'layout' => QuotationLayout::forBrowser(
+                $quotation->layoutDesign(),
+                fn (int $id): string => route('quotations.public.image', ['token' => $token, 'image' => $id]),
+            ),
             'sales_executive' => $quotation->assignedExecutive?->name,
             'customer' => $quotation->customerDetails(),
             'items' => $quotation->items->map(fn ($item): array => [
+                // Positions, not database ids; only what prints reaches the customer.
+                'id' => $positions[$item->id],
+                'parent_id' => $item->parent_id === null ? null : ($positions[$item->parent_id] ?? null),
+                'line_role' => $item->line_role,
+                'is_chosen' => $item->is_chosen,
+                'item_category' => $item->item_category,
+                'attach_datasheet' => $item->attach_datasheet,
+                // Datasheet pages reach the customer only when ticked on the line.
+                'datasheet_urls' => $item->attach_datasheet
+                    ? array_map(fn (int $id): string => route('quotations.public.image', ['token' => $token, 'image' => $id]), $item->datasheet ?? [])
+                    : [],
+                'spec_rows' => array_values(array_filter($item->spec_rows ?? [], fn (array $row): bool => $row['is_printed'])),
+                'group_id' => $item->group_id,
+                'image_url' => $imageUrl($item->image_id),
                 'name' => $item->name,
                 'sku' => $item->sku,
                 'description' => $item->description,

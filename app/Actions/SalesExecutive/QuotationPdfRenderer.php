@@ -20,7 +20,8 @@ class QuotationPdfRenderer
     {
         $quotation->loadMissing([
             'customer',
-            'items',
+            'items.image',
+            'groups.image',
             'additionalCharges',
             'department',
             'assignedExecutive:id,name,email',
@@ -41,6 +42,13 @@ class QuotationPdfRenderer
         $dompdf->loadHtml($html, 'UTF-8');
         $dompdf->setPaper('A4');
         $dompdf->render();
+
+        // "Page n of m" on every page; CSS counters cannot know the total.
+        $canvas = $dompdf->getCanvas();
+        $font = $dompdf->getFontMetrics()->getFont('DejaVu Sans');
+        if ($font !== null) {
+            $canvas->page_text($canvas->get_width() - 80, $canvas->get_height() - 16, 'Page {PAGE_NUM} of {PAGE_COUNT}', $font, 7, [0.58, 0.64, 0.72]);
+        }
 
         return (string) $dompdf->output();
     }

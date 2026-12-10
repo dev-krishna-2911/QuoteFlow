@@ -22,6 +22,8 @@ class Feature
 
     public const MANUAL_QUOTATION_CREATION = 'MANUAL_QUOTATION_CREATION';
 
+    public const QUOTATION_EMAIL = 'QUOTATION_EMAIL';
+
     /** @var array<string, string> canonical key => human label */
     public const MVP_LABELS = [
         self::ERP_API_INTEGRATION => 'ERP/API Integration',
@@ -31,6 +33,7 @@ class Feature
         self::CSV_IMPORT => 'CSV Import',
         self::CSV_EXPORT => 'CSV Export',
         self::MANUAL_QUOTATION_CREATION => 'Manual Quotation Creation',
+        self::QUOTATION_EMAIL => 'Quotation Email',
     ];
 
     /** @var array<string, string> canonical key => description */
@@ -42,6 +45,7 @@ class Feature
         self::CSV_IMPORT => 'Import supported CSV data; upload CSV files and execute CSV import operations.',
         self::CSV_EXPORT => 'Export supported department data and download CSV reports.',
         self::MANUAL_QUOTATION_CREATION => 'Create and save manual quotations for customers in the department.',
+        self::QUOTATION_EMAIL => 'Email approved quotations to customers with the PDF or a 15-day secure link.',
     ];
 
     /**
@@ -57,6 +61,7 @@ class Feature
         'secure_quotation_links' => self::SECURE_QUOTATION_LINKS,
         'department_active' => self::DEPARTMENT_ACTIVE,
         'manual_quotation_creation' => self::MANUAL_QUOTATION_CREATION,
+        'quotation_email' => self::QUOTATION_EMAIL,
     ];
 
     /** @return list<string> */

@@ -1,5 +1,11 @@
 import { Head, Link, useForm } from '@inertiajs/react';
-import { KeyRound, Mail, ShieldCheck, UserCircle } from 'lucide-react';
+import {
+    FileSignature,
+    KeyRound,
+    Mail,
+    ShieldCheck,
+    UserCircle,
+} from 'lucide-react';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import { SalesStatusBadge } from '@/components/sales-executive/status-badge';
 import { Button } from '@/components/ui/button';
@@ -32,7 +38,7 @@ export default function ProfileIndex({
         quotation_count: number;
         accepted_count: number;
     };
-    abilities: { update: boolean };
+    abilities: { update: boolean; quotationProfile?: boolean };
 }) {
     const form = useForm({
         name: profile.name,
@@ -250,6 +256,34 @@ export default function ProfileIndex({
                                 changed from this page.
                             </p>
                         </CardContent>
+                    </Card>
+
+                    <Card className="rounded-2xl border-slate-200 bg-white shadow-sm xl:col-start-2">
+                        <CardHeader>
+                            <CardTitle className="text-base text-slate-900">
+                                Quotation details
+                            </CardTitle>
+                            <CardDescription>
+                                What customers see on your quotations (name,
+                                designation, contact, company, signature and
+                                default terms) is kept apart from this login
+                                account, in your quotation profile.
+                            </CardDescription>
+                        </CardHeader>
+                        {abilities.quotationProfile && (
+                            <CardContent>
+                                <Button
+                                    asChild
+                                    variant="outline"
+                                    className="h-10 w-full justify-start border-slate-300 bg-white text-slate-900"
+                                >
+                                    <Link href="/sales-executive/quotation-profile">
+                                        <FileSignature className="size-4" />
+                                        Edit quotation details
+                                    </Link>
+                                </Button>
+                            </CardContent>
+                        )}
                     </Card>
                 </div>
             </div>

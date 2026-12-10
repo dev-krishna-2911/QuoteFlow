@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { formatDate } from '@/lib/format';
 
 type DepartmentOption = {
     id: number;
@@ -498,9 +499,7 @@ export function EmployeeManagement() {
                                         </td>
                                         <td className="px-3 py-2 text-slate-500">
                                             {emp.createdAt
-                                                ? new Date(
-                                                      emp.createdAt,
-                                                  ).toLocaleDateString()
+                                                ? formatDate(emp.createdAt)
                                                 : '—'}
                                         </td>
                                         <td className="px-3 py-2">

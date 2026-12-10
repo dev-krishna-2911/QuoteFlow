@@ -1,5 +1,5 @@
 import { Head, router } from '@inertiajs/react';
-import { BarChart3, Download, TrendingUp } from 'lucide-react';
+import { BarChart3, Download, Inbox, Trophy, TrendingUp } from 'lucide-react';
 import { useState } from 'react';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import { SalesStatCard } from '@/components/sales-executive/stat-card';
@@ -14,7 +14,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
-import { formatCurrency } from '@/lib/format';
+import { formatMoney } from '@/lib/format';
 
 type Monthly = {
     month: string;
@@ -32,18 +32,30 @@ export default function ReportsIndex({
     monthly,
     topCustomers,
     salesPerformance,
+    leadsBySource = null,
+    currency = 'USD',
     abilities,
 }: {
     department: { id: number; name: string; code: string | null };
     filters: { from: string; to: string; status: string };
     summary: {
         totalQuotations: number;
+        withRevisions: number;
+        pipelineValue: number;
+        pipelineCount: number;
+        leadWinRate: number | null;
+        leadsWon: number;
+        leadsLost: number;
         totalValue: number;
         accepted: number;
         acceptedValue: number;
         conversionRate: number;
     };
-    byStatus: { status: string; label: string; count: number }[];
+    byStatus: { status: string; label: string; count: number; value: number }[];
+    leadsBySource?:
+        | { source: string; label: string; leads: number; won: number }[]
+        | null;
+    currency?: string;
     monthly: Monthly[];
     topCustomers: {
         customer_id: number | null;
@@ -56,6 +68,9 @@ export default function ReportsIndex({
         user_id: number | null;
         name: string;
         quotations_count: number;
+        sent_count: number;
+        accepted_count: number;
+        accepted_value: number;
         total_value: number;
     }[];
     abilities: { export: boolean };
@@ -84,6 +99,7 @@ export default function ReportsIndex({
     ).toString()}`;
 
     const maxCreated = Math.max(...monthly.map((month) => month.created), 1);
+    const formatCurrency = (value: number) => formatMoney(value, currency);
 
     return (
         <>
@@ -225,28 +241,42 @@ export default function ReportsIndex({
                         label="Quotations"
                         value={summary.totalQuotations}
                         icon={BarChart3}
-                        hint="Matching the current filters"
+                        hint={`${summary.withRevisions} including revisions`}
                     />
                     <SalesStatCard
-                        label="Total value"
-                        value={formatCurrency(summary.totalValue)}
+                        label="Open pipeline"
+                        value={formatCurrency(summary.pipelineValue)}
                         icon={TrendingUp}
-                        hint="All matching quotations"
+                        hint={`${summary.pipelineCount} pending, approved or sent`}
                     />
                     <SalesStatCard
-                        label="Accepted"
-                        value={summary.accepted}
+                        label="Accepted value"
+                        value={formatCurrency(summary.acceptedValue)}
                         icon={TrendingUp}
                         accent="green"
-                        hint={`${formatCurrency(summary.acceptedValue)} accepted value`}
+                        hint={`${summary.accepted} accepted · ${summary.conversionRate}% of quotations`}
                     />
-                    <SalesStatCard
-                        label="Conversion rate"
-                        value={`${summary.conversionRate}%`}
-                        icon={TrendingUp}
-                        accent="blue"
-                        hint="Accepted ÷ total (0% when empty)"
-                    />
+                    {leadsBySource ? (
+                        <SalesStatCard
+                            label="Lead win rate"
+                            value={
+                                summary.leadWinRate === null
+                                    ? '—'
+                                    : `${summary.leadWinRate}%`
+                            }
+                            icon={Trophy}
+                            accent="blue"
+                            hint={`Won ÷ won or lost (${summary.leadsWon} won, ${summary.leadsLost} lost)`}
+                        />
+                    ) : (
+                        <SalesStatCard
+                            label="Conversion rate"
+                            value={`${summary.conversionRate}%`}
+                            icon={TrendingUp}
+                            accent="blue"
+                            hint="Accepted ÷ total (0% when empty)"
+                        />
+                    )}
                 </div>
 
                 <div className="grid gap-4 xl:grid-cols-[1.5fr_1fr]">
@@ -298,7 +328,7 @@ export default function ReportsIndex({
                     <Card className="rounded-2xl border-slate-200 bg-white shadow-sm">
                         <CardHeader>
                             <CardTitle className="text-base text-slate-900">
-                                Status breakdown
+                                Quotations by status
                             </CardTitle>
                         </CardHeader>
                         <CardContent className="space-y-2">
@@ -311,8 +341,13 @@ export default function ReportsIndex({
                                         status={entry.status}
                                         label={entry.label}
                                     />
-                                    <span className="font-medium text-slate-900">
-                                        {entry.count}
+                                    <span className="flex items-baseline gap-3">
+                                        <span className="font-medium text-slate-900">
+                                            {entry.count}
+                                        </span>
+                                        <span className="w-28 text-right text-slate-500 tabular-nums">
+                                            {formatCurrency(entry.value)}
+                                        </span>
                                     </span>
                                 </div>
                             ))}
@@ -384,7 +419,7 @@ export default function ReportsIndex({
                     <Card className="rounded-2xl border-slate-200 bg-white shadow-sm">
                         <CardHeader>
                             <CardTitle className="text-base text-slate-900">
-                                Sales performance
+                                By salesman
                             </CardTitle>
                         </CardHeader>
                         <CardContent>
@@ -397,13 +432,19 @@ export default function ReportsIndex({
                                     <thead>
                                         <tr className="border-b border-slate-200 text-left text-xs font-semibold tracking-wider text-slate-500 uppercase">
                                             <th className="py-2 pr-3">
-                                                Executive
+                                                Salesman
                                             </th>
                                             <th className="py-2 pr-3 text-right">
-                                                Quotes
+                                                Quotations
+                                            </th>
+                                            <th className="py-2 pr-3 text-right">
+                                                Sent
+                                            </th>
+                                            <th className="py-2 pr-3 text-right">
+                                                Accepted
                                             </th>
                                             <th className="py-2 text-right">
-                                                Value
+                                                Accepted value
                                             </th>
                                         </tr>
                                     </thead>
@@ -419,9 +460,15 @@ export default function ReportsIndex({
                                                 <td className="py-2 pr-3 text-right text-slate-600">
                                                     {row.quotations_count}
                                                 </td>
+                                                <td className="py-2 pr-3 text-right text-slate-600">
+                                                    {row.sent_count}
+                                                </td>
+                                                <td className="py-2 pr-3 text-right text-slate-600">
+                                                    {row.accepted_count}
+                                                </td>
                                                 <td className="py-2 text-right font-medium text-slate-900">
                                                     {formatCurrency(
-                                                        row.total_value,
+                                                        row.accepted_value,
                                                     )}
                                                 </td>
                                             </tr>
@@ -432,6 +479,48 @@ export default function ReportsIndex({
                         </CardContent>
                     </Card>
                 </div>
+
+                {leadsBySource && (
+                    <Card className="rounded-2xl border-slate-200 bg-white shadow-sm">
+                        <CardHeader>
+                            <CardTitle className="flex items-center gap-2 text-base text-slate-900">
+                                <Inbox className="size-4 text-slate-500" />
+                                Leads by source
+                            </CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="border-b border-slate-200 text-left text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                                        <th className="py-2 pr-3">Source</th>
+                                        <th className="py-2 pr-3 text-right">
+                                            Leads
+                                        </th>
+                                        <th className="py-2 text-right">Won</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {leadsBySource.map((row) => (
+                                        <tr
+                                            key={row.source}
+                                            className="border-b border-slate-100 last:border-0"
+                                        >
+                                            <td className="py-2 pr-3 font-medium text-slate-800">
+                                                {row.label}
+                                            </td>
+                                            <td className="py-2 pr-3 text-right text-slate-600">
+                                                {row.leads}
+                                            </td>
+                                            <td className="py-2 text-right text-slate-600">
+                                                {row.won}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </CardContent>
+                    </Card>
+                )}
             </div>
         </>
     );

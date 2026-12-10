@@ -60,7 +60,6 @@ export const departmentAdminNavigation: DepartmentAdminNavItem[] = [
         title: 'Quotations',
         href: '/department-admin/quotations',
         icon: Receipt,
-        unavailable: true,
     },
     { title: 'Settings', href: '/department-admin/settings', icon: Settings },
 ];

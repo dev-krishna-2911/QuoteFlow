@@ -2,18 +2,28 @@ import { Head, Link } from '@inertiajs/react';
 import { ArrowLeft } from 'lucide-react';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import {
+    ApprovalBanners,
+    type ApprovalInfo,
+} from '@/components/sales-executive/quotation-approval';
+import {
+    formLinesFromSaved,
     QuotationForm,
+    type QuotationFormFrom,
+    type SavedQuotationLine,
     type QuotationCustomer,
     type QuotationExecutive,
     type QuotationProduct,
+    type QuotationLayoutChoices,
 } from '@/components/sales-executive/quotation-form';
+import type { QuotationLayoutDesign } from '@/lib/quotation-layout';
+import type { RequirementLead } from '@/components/sales-executive/requirement-panel';
+import type {
+    QuotationRequirement,
+    RequirementSource,
+} from '@/lib/quotation-requirement';
 import { Button } from '@/components/ui/button';
 
-type QuotationItem = {
-    product_id: number | null;
-    quantity: number;
-    discount_percent: number;
-};
+type QuotationItem = SavedQuotationLine;
 
 type QuotationCharge = {
     name: string;
@@ -32,7 +42,13 @@ export default function EditQuotation({
     maxDiscountPercent,
     apiIntegrationEnabled,
     abilities,
+    company,
+    layouts,
+    builtInLayout,
+    requirement,
 }: {
+    /** The saved customer requirement and its points (P3.12). */
+    requirement?: QuotationRequirement;
     quotation: {
         id: number;
         number: string;
@@ -48,23 +64,59 @@ export default function EditQuotation({
         warranty_terms: string | null;
         assigned_to: number | null;
         customer: { id: number | null };
-        items: QuotationItem[];
+        items: (QuotationItem & {
+            image_id?: number | null;
+            image_url?: string | null;
+        })[];
+        groups?: {
+            id: number;
+            name: string;
+            image_id?: number | null;
+            image_url?: string | null;
+        }[];
+        hide_images?: boolean;
+        show_comparison?: boolean;
+        signature_on?: boolean;
+        requirement_text?: string | null;
+        requirement_source?: RequirementSource | null;
+        lead?: RequirementLead | null;
+        from?: QuotationFormFrom | null;
+        layout_id: number | null;
+        layout: QuotationLayoutDesign;
+        revision?: number;
+        approval?: ApprovalInfo;
         additional_charges: QuotationCharge[];
     };
     department: { id: number; name: string; code: string | null };
+    company: {
+        name: string;
+        email: string | null;
+        phone: string | null;
+        address: string | null;
+        logo_url: string | null;
+    };
     customers: QuotationCustomer[];
     products: QuotationProduct[];
     executives: QuotationExecutive[];
     maxDiscountPercent: number;
     apiIntegrationEnabled: boolean;
-    abilities: { createCustomer: boolean; generateLink: boolean };
+    layouts: QuotationLayoutChoices;
+    builtInLayout: QuotationLayoutDesign;
+    abilities: {
+        createCustomer: boolean;
+        generateLink: boolean;
+        importLines?: boolean;
+        saveDefaultTerms?: boolean;
+        saveToItems?: boolean;
+        saveLead?: boolean;
+    };
 }) {
     return (
         <>
             <Head title={`Edit ${quotation.number}`} />
             <div className="flex flex-col gap-6">
                 <SalesPageHeading
-                    title={`Edit ${quotation.number}`}
+                    title={`Edit ${quotation.number}${quotation.revision ? ` · Rev ${quotation.revision}` : ''}`}
                     description={`${department.name} - draft quotations only`}
                     actions={
                         <Button
@@ -81,15 +133,38 @@ export default function EditQuotation({
                         </Button>
                     }
                 />
+                {quotation.approval && (
+                    <ApprovalBanners
+                        status={quotation.status}
+                        approval={quotation.approval}
+                        ownApprovalBlocked={false}
+                        reviewing={false}
+                    />
+                )}
                 <QuotationForm
                     mode="edit"
                     quotationId={quotation.id}
+                    quotationNumber={quotation.number}
+                    company={{
+                        ...company,
+                        department: `${department.name}${department.code ? ` (${department.code})` : ''}`,
+                    }}
                     customers={customers}
                     products={products}
                     executives={executives}
                     maxDiscountPercent={maxDiscountPercent}
                     canCreateCustomer={abilities.createCustomer}
                     canGenerateLink={abilities.generateLink}
+                    canImportLines={abilities.importLines ?? false}
+                    canSaveDefaultTerms={abilities.saveDefaultTerms ?? false}
+                    canSaveToItems={abilities.saveToItems ?? false}
+                    from={quotation.from ?? null}
+                    requirement={requirement ?? null}
+                    leadInfo={quotation.lead ?? null}
+                    canSaveLead={abilities.saveLead ?? false}
+                    layouts={layouts}
+                    builtInLayout={builtInLayout}
+                    currentLayout={quotation.layout}
                     apiIntegrationEnabled={apiIntegrationEnabled}
                     initial={{
                         title: quotation.title ?? '',
@@ -105,13 +180,10 @@ export default function EditQuotation({
                         warranty_terms: quotation.warranty_terms ?? '',
                         items:
                             quotation.items.length > 0
-                                ? quotation.items.map((item) => ({
-                                      product_id: item.product_id ?? '',
-                                      quantity: item.quantity,
-                                      discount_percent: item.discount_percent,
-                                  }))
+                                ? formLinesFromSaved(quotation.items, groupKey)
                                 : [
                                       {
+                                          line_type: 'catalog' as const,
                                           product_id: products[0]?.id ?? '',
                                           quantity: 1,
                                           discount_percent: 0,
@@ -126,9 +198,26 @@ export default function EditQuotation({
                                 tax_rate: charge.tax_rate,
                             }),
                         ),
+                        groups: (quotation.groups ?? []).map((group) => ({
+                            key: groupKey(group.id),
+                            name: group.name,
+                            image_id: group.image_id ?? null,
+                            image_url: group.image_url ?? null,
+                        })),
+                        hide_images: quotation.hide_images ?? false,
+                        signature_on: quotation.signature_on ?? true,
+                        requirement_text: quotation.requirement_text ?? '',
+                        requirement_source: quotation.requirement_source ?? '',
+                        show_comparison: quotation.show_comparison ?? false,
+                        layout_id: quotation.layout_id ?? '',
                     }}
                 />
             </div>
         </>
     );
+}
+
+/** Form key for a saved group, so lines can point at it while editing. */
+function groupKey(groupId: number | null | undefined): string {
+    return groupId ? `saved-${groupId}` : '';
 }

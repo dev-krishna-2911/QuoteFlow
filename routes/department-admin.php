@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\DepartmentAdmin\DepartmentAdminController;
 use App\Http\Controllers\DepartmentAdmin\DepartmentAdminEmployeeController;
+use App\Http\Controllers\SalesExecutive\QuotationController;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
@@ -33,8 +34,18 @@ Route::middleware(['auth', 'verified', 'department_admin'])
 
         Route::get('integrations', fn () => Inertia::render('department-admin/unavailable', ['title' => 'Integrations']))->middleware('feature_enabled:ERP_API_INTEGRATION')->name('integrations');
 
+        // Quotations waiting for approval and the read-only review page (D-F).
+        // Approve and Return post to the shared approval routes.
+        Route::get('quotations', [QuotationController::class, 'approvals'])->name('quotations');
+        Route::get('quotations/{quotation}', [QuotationController::class, 'review'])->name('quotations.show');
+        Route::get('quotations/{quotation}/pdf', [QuotationController::class, 'reviewPdf'])->name('quotations.pdf');
+        Route::get('quotations/{quotation}/pdf/download', [QuotationController::class, 'reviewPdf'])->name('quotations.pdf.download');
+        Route::get('quotations/{quotation}/images/{image}', [QuotationController::class, 'reviewImage'])
+            ->middleware('throttle:240,1')
+            ->name('quotations.image');
+
         // Nav targets with no backing table/module in this app → honest unavailable.
-        foreach (['products-services', 'customers', 'pricing', 'quotation-templates', 'quotations'] as $module) {
+        foreach (['products-services', 'customers', 'pricing', 'quotation-templates'] as $module) {
             Route::get($module, fn () => Inertia::render('department-admin/unavailable', ['title' => ucwords(str_replace('-', ' ', $module))]))->name($module);
         }
     });

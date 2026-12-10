@@ -3,6 +3,7 @@ import Heading from '@/components/heading';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatDateTime } from '@/lib/format';
 import type {
     AuditLog,
     DepartmentOption,
@@ -174,9 +175,7 @@ export default function ActivityIndex({
                                             {event.result}
                                         </Badge>
                                         {event.createdAt
-                                            ? new Date(
-                                                  event.createdAt,
-                                              ).toLocaleString()
+                                            ? formatDateTime(event.createdAt)
                                             : ''}
                                     </div>
                                 </div>

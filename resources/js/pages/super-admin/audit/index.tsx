@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { formatDateTime } from '@/lib/format';
 import type {
     AuditLog,
     DepartmentOption,
@@ -224,9 +225,9 @@ export default function AuditIndex({
                                             </td>
                                             <td>
                                                 {l.createdAt
-                                                    ? new Date(
+                                                    ? formatDateTime(
                                                           l.createdAt,
-                                                      ).toLocaleString()
+                                                      )
                                                     : '—'}
                                             </td>
                                             <td>

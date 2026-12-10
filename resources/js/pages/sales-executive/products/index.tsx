@@ -2,6 +2,7 @@ import { Head, router } from '@inertiajs/react';
 import { Package, Search } from 'lucide-react';
 import { useState } from 'react';
 import { SalesEmptyState } from '@/components/sales-executive/empty-state';
+import { SalesManageTabs } from '@/components/sales-executive/manage-tabs';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import { SalesPagination } from '@/components/sales-executive/pagination';
 import { SalesStatusBadge } from '@/components/sales-executive/status-badge';
@@ -74,6 +75,8 @@ export default function ProductsIndex({
                     title="Products & Services"
                     description={`${department.name} catalog used when building quotations`}
                 />
+
+                <SalesManageTabs />
 
                 <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
                     {canManagePricing

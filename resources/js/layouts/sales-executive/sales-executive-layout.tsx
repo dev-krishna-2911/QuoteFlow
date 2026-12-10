@@ -4,13 +4,13 @@ import {
     Bell,
     CalendarClock,
     ChevronRight,
+    ClipboardList,
     FilePlus2,
+    Inbox,
     LayoutDashboard,
     LogOut,
     Menu,
-    Package,
     UserCircle,
-    Users,
 } from 'lucide-react';
 import { useState } from 'react';
 import PlatformLogo from '@/components/platform-logo';
@@ -29,36 +29,75 @@ import { useInitials } from '@/hooks/use-initials';
 import { cn } from '@/lib/utils';
 import type { User } from '@/types';
 
-const navigation = [
-    { title: 'Dashboard', href: '/sales-executive', icon: LayoutDashboard },
+type NavItem = {
+    title: string;
+    href: string;
+    icon: typeof LayoutDashboard;
+};
+
+// Shared pages first, then the Sales Executive module's own pages.
+const navigationGroups: { label: string; items: NavItem[] }[] = [
     {
-        title: 'Create New Quotation',
-        href: '/sales-executive/quotations/create',
-        icon: FilePlus2,
+        label: 'Workspace',
+        items: [
+            {
+                title: 'Dashboard',
+                href: '/sales-executive',
+                icon: LayoutDashboard,
+            },
+            {
+                title: 'Reports',
+                href: '/sales-executive/reports',
+                icon: BarChart3,
+            },
+            {
+                title: 'My Profile',
+                href: '/sales-executive/profile',
+                icon: UserCircle,
+            },
+        ],
     },
-    { title: 'Customers', href: '/sales-executive/customers', icon: Users },
     {
-        title: 'Products & Services',
-        href: '/sales-executive/products',
-        icon: Package,
+        label: 'Sales',
+        items: [
+            {
+                title: 'Create Quotation',
+                href: '/sales-executive/quotations/create',
+                icon: FilePlus2,
+            },
+            {
+                title: 'Manage Quotations',
+                href: '/sales-executive/quotations',
+                icon: ClipboardList,
+            },
+            {
+                title: 'Lead Management',
+                href: '/sales-executive/leads',
+                icon: Inbox,
+            },
+            {
+                title: 'Follow-ups Management',
+                href: '/sales-executive/follow-ups',
+                icon: CalendarClock,
+            },
+        ],
     },
-    {
-        title: 'Follow-ups',
-        href: '/sales-executive/follow-ups',
-        icon: CalendarClock,
-    },
-    { title: 'Reports', href: '/sales-executive/reports', icon: BarChart3 },
-    { title: 'My Profile', href: '/sales-executive/profile', icon: UserCircle },
 ];
 
 const pageLabels: Record<string, string> = {
     dashboard: 'Dashboard',
-    quotations: 'Quotations',
-    create: 'Create New Quotation',
+    quotations: 'Manage Quotations',
+    create: 'Create Quotation',
     edit: 'Edit Quotation',
     customers: 'Customers',
     products: 'Products & Services',
+    layouts: 'Layouts',
+    'quotation-profile': 'Quotation profile',
+    items: 'Items',
+    templates: 'Spec templates',
+    fields: 'Fields and values',
     'follow-ups': 'Follow-ups',
+    leads: 'Lead Management',
     reports: 'Reports',
     profile: 'My Profile',
     integrations: 'Integrations',
@@ -83,8 +122,35 @@ function breadcrumbFor(path: string): string[] {
         return pageLabels[segment] ?? segment.replace(/-/g, ' ');
     });
 
-    if (segments[0] === 'quotations' && segments.length === 1) {
-        return ['Quotations'];
+    if (segments[0] === 'quotations' && segments[1] === 'create') {
+        return ['Create Quotation'];
+    }
+
+    // Customers and Products & Services are tabs of Manage Quotations.
+    if (
+        segments[0] === 'customers' ||
+        segments[0] === 'products' ||
+        segments[0] === 'layouts' ||
+        segments[0] === 'items' ||
+        segments[0] === 'quotation-profile'
+    ) {
+        if (segments[0] === 'items' && /^\d+$/.test(segments[1] ?? '')) {
+            return ['Manage Quotations', 'Items', 'Edit item'];
+        }
+
+        if (segments[0] === 'items' && segments[1] === 'create') {
+            return ['Manage Quotations', 'Items', 'New item'];
+        }
+
+        if (segments[0] === 'layouts' && /^\d+$/.test(segments[1] ?? '')) {
+            return ['Manage Quotations', 'Layouts', 'Edit layout'];
+        }
+
+        if (segments[0] === 'layouts' && segments[1] === 'create') {
+            return ['Manage Quotations', 'Layouts', 'New layout'];
+        }
+
+        return ['Manage Quotations', ...labels];
     }
 
     return labels;
@@ -98,7 +164,18 @@ function isActive(path: string, href: string): boolean {
     }
 
     if (href === '/sales-executive/quotations/create') {
-        return path.startsWith('/sales-executive/quotations');
+        return path === href;
+    }
+
+    // Manage Quotations covers the list, each quotation, and its tabs.
+    if (href === '/sales-executive/quotations') {
+        return (
+            (path.startsWith(href) && path !== href + '/create') ||
+            path.startsWith('/sales-executive/customers') ||
+            path.startsWith('/sales-executive/products') ||
+            path.startsWith('/sales-executive/layouts') ||
+            path.startsWith('/sales-executive/items')
+        );
     }
 
     return path.startsWith(href);
@@ -116,6 +193,8 @@ export default function SalesExecutiveLayout({
     const { name: platformName } = props as { name?: string };
     const department = (props as { department?: { name?: string | null } })
         .department;
+    const followUpsOverdue =
+        (props as { followUpsOverdue?: number | null }).followUpsOverdue ?? 0;
     const path = url.split('?')[0];
     const getInitials = useInitials();
     const crumbs = breadcrumbFor(path);
@@ -143,34 +222,57 @@ export default function SalesExecutiveLayout({
                 aria-label="Sales Executive navigation"
                 className="flex-1 overflow-y-auto px-3 py-4"
             >
-                <p className="px-3 pb-2 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-                    Workspace
-                </p>
-                <ul className="flex flex-col gap-1">
-                    {navigation.map((item) => {
-                        const active = isActive(path, item.href);
-                        const Icon = item.icon;
+                {navigationGroups.map((group, groupIndex) => (
+                    <div
+                        key={group.label}
+                        className={cn(groupIndex > 0 && 'mt-5')}
+                    >
+                        <p className="px-3 pb-2 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                            {group.label}
+                        </p>
+                        <ul className="flex flex-col gap-1">
+                            {group.items.map((item) => {
+                                const active = isActive(path, item.href);
+                                const Icon = item.icon;
 
-                        return (
-                            <li key={item.href}>
-                                <Link
-                                    href={item.href}
-                                    onClick={() => setMobileOpen(false)}
-                                    aria-current={active ? 'page' : undefined}
-                                    className={cn(
-                                        'flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors',
-                                        active
-                                            ? 'bg-blue-600 text-white shadow-sm'
-                                            : 'text-slate-300 hover:bg-white/5 hover:text-white',
-                                    )}
-                                >
-                                    <Icon className="size-4" aria-hidden />
-                                    {item.title}
-                                </Link>
-                            </li>
-                        );
-                    })}
-                </ul>
+                                return (
+                                    <li key={item.href}>
+                                        <Link
+                                            href={item.href}
+                                            onClick={() => setMobileOpen(false)}
+                                            aria-current={
+                                                active ? 'page' : undefined
+                                            }
+                                            className={cn(
+                                                'flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors',
+                                                active
+                                                    ? 'bg-blue-600 text-white shadow-sm'
+                                                    : 'text-slate-300 hover:bg-white/5 hover:text-white',
+                                            )}
+                                        >
+                                            <Icon
+                                                className="size-4"
+                                                aria-hidden
+                                            />
+                                            {item.title}
+                                            {item.href ===
+                                                '/sales-executive/follow-ups' &&
+                                                followUpsOverdue > 0 && (
+                                                    <span
+                                                        className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-semibold text-white"
+                                                        aria-label={`${followUpsOverdue} overdue`}
+                                                        title={`${followUpsOverdue} overdue`}
+                                                    >
+                                                        {followUpsOverdue}
+                                                    </span>
+                                                )}
+                                        </Link>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </div>
+                ))}
             </nav>
             <div className="border-t border-white/10 p-3">
                 <div className="mb-2 flex items-center gap-2 rounded-lg bg-white/5 px-3 py-2">

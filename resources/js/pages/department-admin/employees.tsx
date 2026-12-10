@@ -8,6 +8,7 @@ import { EmployeeStatusBadge } from '@/components/department-admin/employee-stat
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { formatDate } from '@/lib/format';
 import type { Paginated } from '@/types/super-admin';
 
 type Dept = { id: number; name: string; code: string | null; status: string };
@@ -228,9 +229,9 @@ export default function DepartmentAdminEmployees({
                                                 </td>
                                                 <td className="px-3 py-2 text-slate-500">
                                                     {emp.createdAt
-                                                        ? new Date(
+                                                        ? formatDate(
                                                               emp.createdAt,
-                                                          ).toLocaleDateString()
+                                                          )
                                                         : '—'}
                                                 </td>
                                                 <td className="px-3 py-2 text-slate-500">
@@ -454,9 +455,7 @@ export default function DepartmentAdminEmployees({
                             k="Created Date"
                             v={
                                 viewTarget.createdAt
-                                    ? new Date(
-                                          viewTarget.createdAt,
-                                      ).toLocaleDateString()
+                                    ? formatDate(viewTarget.createdAt)
                                     : '—'
                             }
                         />

@@ -40,9 +40,14 @@ class CustomerController extends Controller
         $department = $this->context->department($request);
 
         $search = $request->string('search')->toString();
+        $status = in_array($request->string('status')->toString(), ['active', 'archived', 'all'], true)
+            ? $request->string('status')->toString()
+            : 'active';
 
         $query = Customer::query()
             ->where('department_id', $department->id)
+            ->when($status === 'active', fn (Builder $builder) => $builder->whereNull('archived_at'))
+            ->when($status === 'archived', fn (Builder $builder) => $builder->whereNotNull('archived_at'))
             ->withCount('quotations')
             ->withSum('quotations as quotations_total_value', 'total')
             ->withMax('quotations as last_quotation_at', 'created_at');
@@ -55,7 +60,9 @@ class CustomerController extends Controller
                     ->orWhere('phone', 'like', $term)
                     ->orWhere('company', 'like', $term)
                     ->orWhere('contact_person', 'like', $term)
-                    ->orWhere('tax_number', 'like', $term);
+                    ->orWhere('tax_number', 'like', $term)
+                    ->orWhere('city', 'like', $term)
+                    ->orWhere('state', 'like', $term);
             });
         });
 
@@ -72,11 +79,16 @@ class CustomerController extends Controller
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
-            'filters' => ['search' => $search],
+            'filters' => ['search' => $search, 'status' => $status],
+            'counts' => [
+                'active' => Customer::query()->where('department_id', $department->id)->whereNull('archived_at')->count(),
+                'archived' => Customer::query()->where('department_id', $department->id)->whereNotNull('archived_at')->count(),
+            ],
             'abilities' => [
                 'create' => $this->context->can($request, SalesExecutivePermissions::CUSTOMERS_CREATE),
                 'update' => $this->context->can($request, SalesExecutivePermissions::CUSTOMERS_UPDATE),
                 'import' => $this->context->can($request, SalesExecutivePermissions::CUSTOMERS_IMPORT, Feature::CSV_IMPORT),
+                'quote' => $this->context->can($request, SalesExecutivePermissions::QUOTATIONS_CREATE, Feature::MANUAL_QUOTATION_CREATION),
                 'export' => $this->context->can($request, SalesExecutivePermissions::CUSTOMERS_EXPORT, Feature::CSV_EXPORT),
             ],
         ]);
@@ -87,7 +99,23 @@ class CustomerController extends Controller
         $this->context->authorize($request, SalesExecutivePermissions::CUSTOMERS_CREATE);
         $department = $this->context->department($request);
 
-        $validated = $this->validateCustomer($request);
+        // The Customers page (P6) asks for a phone and refuses one already in use;
+        // the quotation form's quick add keeps D11 and reuses the saved customer.
+        $directory = $request->boolean('directory');
+        $validated = $this->validateCustomer($request, $directory);
+
+        if ($directory) {
+            $this->ensurePhoneFree($department, $validated['phone']);
+        }
+
+        // D11: a saved customer with the same phone is used instead of a duplicate.
+        $existing = $this->samePhone($department, $validated['phone']);
+        if ($existing instanceof Customer) {
+            Inertia::flash('customer_created', $this->customerPayload($existing));
+            Inertia::flash('toast', ['type' => 'success', 'message' => $existing->name.' already has this phone, so the saved customer is used.']);
+
+            return back();
+        }
 
         $customer = Customer::create([
             ...$validated,
@@ -98,7 +126,7 @@ class CustomerController extends Controller
         $this->audit($request, 'customer.created', $this->context->user($request), $customer, $department);
 
         Inertia::flash('customer_created', $this->customerPayload($customer));
-        Inertia::flash('toast', ['type' => 'success', 'message' => 'Customer created.']);
+        Inertia::flash('toast', ['type' => 'success', 'message' => $customer->name.' was added to Customers.']);
 
         return back();
     }
@@ -125,7 +153,8 @@ class CustomerController extends Controller
         $legacySearch = trim($request->string('search')->toString());
         $perPage = min(20, max(1, $request->integer('per_page', 10)));
 
-        $query = Customer::query()->where('department_id', $department->id);
+        // Archived customers are hidden from search (P6).
+        $query = Customer::query()->where('department_id', $department->id)->whereNull('archived_at');
 
         if ($companyName !== '') {
             $term = $this->likePattern($companyName);
@@ -141,16 +170,17 @@ class CustomerController extends Controller
         }
 
         if ($phone !== '') {
-            $digits = $this->phoneDigits($phone);
+            $digits = Customer::phoneDigits($phone);
 
             if (strlen($digits) >= 6) {
                 $phones = Customer::query()
                     ->where('department_id', $department->id)
+                    ->whereNull('archived_at')
                     ->whereNotNull('phone')
                     ->pluck('phone', 'id');
 
                 $exactIds = $phones
-                    ->filter(fn (mixed $storedPhone): bool => is_string($storedPhone) && $this->phoneDigits($storedPhone) === $digits)
+                    ->filter(fn (mixed $storedPhone): bool => is_string($storedPhone) && Customer::phoneDigits($storedPhone) === $digits)
                     ->keys();
 
                 $looksInternational = str_starts_with($phone, '+') || strlen($digits) > 10;
@@ -215,7 +245,7 @@ class CustomerController extends Controller
      */
     private function phoneMatches(string $storedPhone, string $searchDigits): bool
     {
-        $storedDigits = $this->phoneDigits($storedPhone);
+        $storedDigits = Customer::phoneDigits($storedPhone);
 
         if ($storedDigits === '' || $searchDigits === '') {
             return false;
@@ -231,11 +261,13 @@ class CustomerController extends Controller
         return str_ends_with($storedDigits, $searchSuffix);
     }
 
-    private function phoneDigits(string $phone): string
+    /**
+     * A customer of this department whose phone has the same digits (7 or
+     * more), ignoring spaces, dashes, brackets and a leading +.
+     */
+    private function samePhone(Department $department, ?string $phone): ?Customer
     {
-        $digits = preg_replace('/\D+/', '', $phone);
-
-        return is_string($digits) ? $digits : '';
+        return Customer::withSamePhone($department->id, $phone);
     }
 
     public function showJson(Request $request, Customer $customer): JsonResponse
@@ -252,6 +284,16 @@ class CustomerController extends Controller
         $this->context->authorize($request, SalesExecutivePermissions::CUSTOMERS_CREATE);
         $department = $this->context->department($request);
         $validated = $this->validateCustomer($request);
+
+        // D11: a saved customer with the same phone is used instead of a duplicate.
+        $existing = $this->samePhone($department, $validated['phone']);
+        if ($existing instanceof Customer) {
+            return response()->json([
+                'message' => $existing->name.' already has this phone, so the saved customer is used.',
+                'matched' => true,
+                'data' => $this->customerPayload($existing),
+            ]);
+        }
 
         $customer = Customer::create([
             ...$validated,
@@ -273,15 +315,66 @@ class CustomerController extends Controller
         $department = $this->context->department($request);
         $this->ensureDepartment($customer, $department);
 
-        $validated = $this->validateCustomer($request);
+        $validated = $this->validateCustomer($request, true);
+
+        if (! $customer->isArchived()) {
+            $this->ensurePhoneFree($department, $validated['phone'], $customer->id);
+        }
 
         $customer->forceFill($validated)->save();
 
         $this->audit($request, 'customer.updated', $this->context->user($request), $customer, $department);
 
-        Inertia::flash('toast', ['type' => 'success', 'message' => 'Customer updated.']);
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Customer updated. New quotations use the new details; existing quotations keep their own copy.']);
 
         return back();
+    }
+
+    /** Archive (P6): hidden from search and the phone match; old quotations keep their copy. */
+    public function archive(Request $request, Customer $customer): RedirectResponse
+    {
+        $this->context->authorize($request, SalesExecutivePermissions::CUSTOMERS_UPDATE);
+        $department = $this->context->department($request);
+        $this->ensureDepartment($customer, $department);
+
+        if (! $customer->isArchived()) {
+            $customer->forceFill(['archived_at' => now()])->save();
+            $this->audit($request, 'customer.archived', $this->context->user($request), $customer, $department);
+        }
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => $customer->name.' was archived.']);
+
+        return back();
+    }
+
+    /** Restore: refused while an active customer uses the same phone. */
+    public function restore(Request $request, Customer $customer): RedirectResponse
+    {
+        $this->context->authorize($request, SalesExecutivePermissions::CUSTOMERS_UPDATE);
+        $department = $this->context->department($request);
+        $this->ensureDepartment($customer, $department);
+
+        if ($customer->isArchived()) {
+            $this->ensurePhoneFree($department, $customer->phone, $customer->id, 'restore');
+            $customer->forceFill(['archived_at' => null])->save();
+            $this->audit($request, 'customer.restored', $this->context->user($request), $customer, $department);
+        }
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => $customer->name.' was restored.']);
+
+        return back();
+    }
+
+    /** "Already used by {name} ({company})" when an active customer has the phone. */
+    private function ensurePhoneFree(Department $department, ?string $phone, ?int $exceptId = null, string $field = 'phone'): void
+    {
+        $other = Customer::withSamePhone($department->id, $phone, $exceptId);
+
+        if ($other instanceof Customer) {
+            throw ValidationException::withMessages([
+                $field => 'Already used by '.$other->name.($other->company ? ' ('.$other->company.')' : '').'.',
+            ]);
+        }
     }
 
     public function import(Request $request): RedirectResponse
@@ -394,6 +487,7 @@ class CustomerController extends Controller
 
         $customers = Customer::query()
             ->where('department_id', $department->id)
+            ->withCount('quotations')
             ->orderBy('name')
             ->get();
 
@@ -404,28 +498,25 @@ class CustomerController extends Controller
                 return;
             }
 
-            fputcsv($out, [
-                'name', 'company', 'contact_person', 'email', 'phone',
-                'billing_address', 'tax_number', 'country', 'state', 'city',
-                'postal_code', 'quotations', 'created_at',
-            ]);
+            fputcsv($out, ['Name', 'Company', 'Phone', 'Email', 'Address', 'City', 'State', 'GST', 'Notes', 'Status', 'Contact person', 'Country', 'Postal code', 'Quotations']);
 
             foreach ($customers as $customer) {
-                fputcsv($out, [
+                fputcsv($out, array_map(self::csvCell(...), [
                     $customer->name,
                     $customer->company,
-                    $customer->contact_person,
-                    $customer->email,
                     $customer->phone,
+                    $customer->email,
                     $customer->billing_address,
-                    $customer->tax_number,
-                    $customer->country,
-                    $customer->state,
                     $customer->city,
+                    $customer->state,
+                    $customer->tax_number,
+                    $customer->notes,
+                    $customer->isArchived() ? 'Archived' : 'Active',
+                    $customer->contact_person,
+                    $customer->country,
                     $customer->postal_code,
-                    $customer->quotations()->count(),
-                    $customer->created_at?->toIso8601String(),
-                ]);
+                    (string) $customer->getAttribute('quotations_count'),
+                ]));
             }
 
             fclose($out);
@@ -433,18 +524,39 @@ class CustomerController extends Controller
     }
 
     /**
+     * A cell that starts with =, +, - or @ is written as text, so a
+     * spreadsheet never runs it as a formula (CSV injection).
+     */
+    public static function csvCell(?string $value): string
+    {
+        $value = (string) $value;
+
+        return $value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true) ? "'".$value : $value;
+    }
+
+    /**
      * @return array{
      *     name:string, email:?string, phone:?string, company:?string,
      *     contact_person:?string, billing_address:?string, tax_number:?string,
-     *     country:?string, state:?string, city:?string, postal_code:?string
+     *     country:?string, state:?string, city:?string, postal_code:?string,
+     *     notes?:?string
      * }
      */
-    private function validateCustomer(Request $request): array
+    private function validateCustomer(Request $request, bool $strict = false): array
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['nullable', 'email', 'max:255'],
-            'phone' => ['nullable', 'string', 'max:32'],
+            // P6: on the Customers page the phone is required, with 7 to 15 digits.
+            'phone' => $strict
+                ? ['required', 'string', 'max:32', function (string $attribute, mixed $value, \Closure $fail): void {
+                    $digits = strlen(Customer::phoneDigits((string) $value));
+                    if ($digits < 7 || $digits > 15) {
+                        $fail('The phone needs 7 to 15 digits.');
+                    }
+                }]
+                : ['nullable', 'string', 'max:32'],
+            'notes' => ['nullable', 'string', 'max:2000'],
             'company' => ['nullable', 'string', 'max:255'],
             'contact_person' => ['nullable', 'string', 'max:255'],
             'billing_address' => ['nullable', 'string', 'max:2000'],
@@ -471,6 +583,7 @@ class CustomerController extends Controller
             'state' => $optional('state'),
             'city' => $optional('city'),
             'postal_code' => $optional('postal_code'),
+            ...($request->has('notes') ? ['notes' => $optional('notes')] : []),
         ];
     }
 
@@ -577,6 +690,8 @@ class CustomerController extends Controller
         return [
             ...$this->customerPayload($customer),
             'quotations_count' => (int) $customer->getAttribute('quotations_count'),
+            'notes' => $customer->notes,
+            'archived' => $customer->isArchived(),
             'total_value' => round((float) ($customer->getAttribute('quotations_total_value') ?? 0), 2),
             'last_activity' => $lastActivity,
         ];

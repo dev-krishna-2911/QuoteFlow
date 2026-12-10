@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\SalesExecutive;
 
+use App\Actions\SalesExecutive\FollowUpDueList;
 use App\Actions\SalesExecutive\QuotationWorkflow;
 use App\Actions\SalesExecutive\SalesExecutiveContext;
 use App\Actions\SalesExecutive\SalesExecutivePermissions;
@@ -29,6 +30,7 @@ class FollowUpController extends Controller
     public function __construct(
         private readonly SalesExecutiveContext $context,
         private readonly QuotationWorkflow $workflow,
+        private readonly FollowUpDueList $dueList,
     ) {}
 
     public function index(Request $request): Response
@@ -80,8 +82,22 @@ class FollowUpController extends Controller
             ->paginate(15, ['*'], 'follow_up_page')
             ->withQueryString();
 
+        // P10: lead follow-ups (when the user may see leads) merged with the
+        // pending quotation follow-ups, grouped Overdue / Today / Upcoming.
+        $canLeads = $this->context->can($request, SalesExecutivePermissions::LEADS_VIEW);
+        $due = $this->dueList->rows($department, $canLeads, true);
+        $user = $this->context->user($request);
+
         return Inertia::render('sales-executive/follow-ups/index', [
             'department' => $this->departmentPayload($department),
+            'due' => $due,
+            'dueCounts' => [
+                'overdue' => count(array_filter($due, fn (array $row): bool => $row['when'] === 'overdue')),
+                'today' => count(array_filter($due, fn (array $row): bool => $row['when'] === 'today')),
+                'upcoming' => count(array_filter($due, fn (array $row): bool => $row['when'] === 'upcoming')),
+            ],
+            'me' => $user->name,
+            'types' => QuotationFollowUp::TYPES,
             'followUps' => [
                 'data' => collect($paginator->items())->map(fn (Quotation $quotation): array => $this->row($quotation))->all(),
                 'current_page' => $paginator->currentPage(),
@@ -97,6 +113,8 @@ class FollowUpController extends Controller
             'abilities' => [
                 'record' => $this->context->can($request, SalesExecutivePermissions::FOLLOW_UPS_UPDATE),
                 'updateStatus' => $this->context->can($request, SalesExecutivePermissions::QUOTATIONS_UPDATE),
+                'leads' => $canLeads,
+                'manageLeads' => $this->context->can($request, SalesExecutivePermissions::LEADS_MANAGE),
             ],
         ]);
     }
@@ -110,6 +128,8 @@ class FollowUpController extends Controller
             'quotation_id' => ['required', 'integer'],
             'note' => ['required', 'string', 'max:2000'],
             'follow_up_at' => ['required', 'date'],
+            'follow_up_time' => ['nullable', 'date_format:H:i'],
+            'type' => ['nullable', Rule::in(array_keys(QuotationFollowUp::TYPES))],
             'status' => ['nullable', Rule::in([
                 Quotation::STATUS_PENDING_APPROVAL,
                 Quotation::STATUS_SENT,
@@ -134,12 +154,15 @@ class FollowUpController extends Controller
             $this->context->authorize($request, SalesExecutivePermissions::QUOTATIONS_UPDATE);
         }
 
+        $at = $this->moment((string) $validated['follow_up_at'], $validated['follow_up_time'] ?? null);
+
         $followUp = QuotationFollowUp::create([
             'quotation_id' => $quotation->id,
             'department_id' => $department->id,
             'user_id' => $user->id,
             'note' => (string) $validated['note'],
-            'follow_up_at' => (string) $validated['follow_up_at'],
+            'type' => (string) ($validated['type'] ?? 'call'),
+            'follow_up_at' => $at,
             'status' => QuotationFollowUp::STATUS_PENDING,
         ]);
 
@@ -149,7 +172,8 @@ class FollowUpController extends Controller
 
         $this->audit($request, 'quotation.follow_up_recorded', $user, $quotation, $department, [
             'follow_up_id' => $followUp->id,
-            'follow_up_at' => (string) $validated['follow_up_at'],
+            'follow_up_at' => $at,
+            'type' => $followUp->type,
             'status' => $status,
         ]);
 
@@ -167,7 +191,11 @@ class FollowUpController extends Controller
             abort(404);
         }
 
-        $followUp->forceFill(['status' => QuotationFollowUp::STATUS_COMPLETED])->save();
+        if ($followUp->status === QuotationFollowUp::STATUS_COMPLETED) {
+            throw ValidationException::withMessages(['follow_up' => 'This follow-up is already done.']);
+        }
+
+        $followUp->forceFill(['status' => QuotationFollowUp::STATUS_COMPLETED, 'completed_at' => now()])->save();
 
         $quotation = Quotation::query()->find($followUp->quotation_id);
 
@@ -178,6 +206,50 @@ class FollowUpController extends Controller
         Inertia::flash('toast', ['type' => 'success', 'message' => 'Follow-up marked as completed.']);
 
         return back();
+    }
+
+    /** Move a pending quotation follow-up to a new date (and time). */
+    public function reschedule(Request $request, QuotationFollowUp $followUp): RedirectResponse
+    {
+        $this->context->authorize($request, SalesExecutivePermissions::FOLLOW_UPS_UPDATE);
+        $department = $this->context->department($request);
+
+        if ($followUp->department_id !== $department->id) {
+            abort(404);
+        }
+
+        if ($followUp->status !== QuotationFollowUp::STATUS_PENDING) {
+            throw ValidationException::withMessages(['follow_up_at' => 'Only a pending follow-up can be moved.']);
+        }
+
+        $validated = $request->validate([
+            'follow_up_at' => ['required', 'date', 'after_or_equal:today'],
+            'follow_up_time' => ['nullable', 'date_format:H:i'],
+        ]);
+
+        $from = $followUp->follow_up_at->toDateTimeString();
+        $at = $this->moment((string) $validated['follow_up_at'], $validated['follow_up_time'] ?? null);
+        $followUp->forceFill(['follow_up_at' => $at])->save();
+
+        $quotation = Quotation::query()->find($followUp->quotation_id);
+
+        $this->audit($request, 'quotation.follow_up_rescheduled', $this->context->user($request), $quotation, $department, [
+            'follow_up_id' => $followUp->id,
+            'from' => $from,
+            'to' => $at,
+        ]);
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Follow-up moved.']);
+
+        return back();
+    }
+
+    /** "Y-m-d" plus an optional "H:i" as one stored datetime string. */
+    private function moment(string $date, mixed $time): string
+    {
+        $day = substr(trim($date), 0, 10);
+
+        return is_string($time) && $time !== '' ? $day.' '.$time.':00' : $day.' 00:00:00';
     }
 
     /**

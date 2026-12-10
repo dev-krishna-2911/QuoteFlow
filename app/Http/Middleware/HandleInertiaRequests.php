@@ -2,6 +2,9 @@
 
 namespace App\Http\Middleware;
 
+use App\Actions\SalesExecutive\FollowUpDueList;
+use App\Actions\SalesExecutive\SalesExecutiveContext;
+use App\Actions\SalesExecutive\SalesExecutivePermissions;
 use App\Models\PlatformSetting;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -46,7 +49,36 @@ class HandleInertiaRequests extends Middleware
                 'isSuperAdmin' => $request->user()?->isSuperAdmin() ?? false,
             ],
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
+            'followUpsOverdue' => fn (): ?int => $this->followUpsOverdue($request),
         ];
+    }
+
+    /**
+     * P10 menu badge: overdue follow-ups in the sales executive's own
+     * department. Only on Sales Executive pages, only with follow-ups.view,
+     * and never throws (a missing membership just hides the badge).
+     */
+    protected function followUpsOverdue(Request $request): ?int
+    {
+        if (! $request->routeIs('sales-executive.*') || $request->user() === null) {
+            return null;
+        }
+
+        try {
+            $context = app(SalesExecutiveContext::class);
+
+            if (! $context->can($request, SalesExecutivePermissions::FOLLOW_UPS_VIEW)) {
+                return null;
+            }
+
+            return app(FollowUpDueList::class)->overdueCount(
+                $context->department($request),
+                $context->can($request, SalesExecutivePermissions::LEADS_VIEW),
+                true,
+            );
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

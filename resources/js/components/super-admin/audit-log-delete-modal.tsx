@@ -10,6 +10,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { formatDateTime } from '@/lib/format';
 import type { AuditLog } from '@/types/super-admin';
 
 /**
@@ -111,7 +112,7 @@ export function AuditLogDeleteModal({
                             <dt className="text-slate-500">Timestamp</dt>
                             <dd className="text-slate-800">
                                 {log.createdAt
-                                    ? new Date(log.createdAt).toLocaleString()
+                                    ? formatDateTime(log.createdAt)
                                     : '—'}
                             </dd>
                         </dl>

@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { formatDate } from '@/lib/format';
 import type { Department, Paginated } from '@/types/super-admin';
 
 export default function DepartmentsIndex({
@@ -184,9 +185,9 @@ export default function DepartmentsIndex({
                                                 </td>
                                                 <td className="px-3 py-2 text-slate-500">
                                                     {d.createdAt
-                                                        ? new Date(
+                                                        ? formatDate(
                                                               d.createdAt,
-                                                          ).toLocaleDateString()
+                                                          )
                                                         : '—'}
                                                 </td>
                                                 <td className="px-3 py-2">

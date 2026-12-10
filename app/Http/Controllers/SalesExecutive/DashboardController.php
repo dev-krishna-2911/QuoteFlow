@@ -8,7 +8,9 @@ use App\Actions\SuperAdmin\FeatureEntitlementService;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\DepartmentMembership;
+use App\Models\Lead;
 use App\Models\Quotation;
+use App\Models\QuotationEmail;
 use App\Support\Feature;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -113,6 +115,58 @@ class DashboardController extends Controller
                     ])->values()->all(),
             ],
             'quotations' => $recentQuotations,
+            // "Continue draft" (P2): this salesman's most recently changed draft.
+            'continueDraft' => ($draft = Quotation::query()
+                ->where('department_id', $department->id)
+                ->where('created_by', $user->id)
+                ->where('status', Quotation::STATUS_DRAFT)
+                ->latest('updated_at')
+                ->latest('id')
+                ->first()) === null ? null : [
+                    'id' => $draft->id,
+                    'number' => $draft->quotation_number,
+                    'title' => $draft->title,
+                    'customer' => $draft->customer_company ?: $draft->customer_name,
+                    'total' => round((float) $draft->total, 2),
+                    'currency' => $draft->currency ?: 'USD',
+                    'updated_at' => $draft->updated_at?->toIso8601String(),
+                ],
+            // "Leads to quote" (P2), only for users who may see leads: new
+            // leads, and quotations emailed to customers this month.
+            'leadsCard' => $this->context->can($request, SalesExecutivePermissions::LEADS_VIEW) ? [
+                'new' => Lead::query()->where('department_id', $department->id)->whereNull('archived_at')->where('status', Lead::STATUS_NEW)->count(),
+                'sentThisMonth' => QuotationEmail::query()
+                    ->where('department_id', $department->id)
+                    ->where('kind', QuotationEmail::KIND_CUSTOMER)
+                    ->where('status', QuotationEmail::STATUS_SENT)
+                    ->where('sent_at', '>=', Carbon::now()->startOfMonth())
+                    ->distinct()
+                    ->count('quotation_id'),
+            ] : null,
+            // "Waiting for your approval" (approvers only): pending quotations
+            // someone else created; ones sent to this approver come first.
+            'approvals' => $this->context->canApprove($user, $department)
+                ? Quotation::query()
+                    ->where('department_id', $department->id)
+                    ->where('status', Quotation::STATUS_PENDING_APPROVAL)
+                    ->where(fn (Builder $query) => $query->whereNull('created_by')->orWhere('created_by', '!=', $user->id))
+                    ->where(fn (Builder $query) => $query->whereNull('submitted_by')->orWhere('submitted_by', '!=', $user->id))
+                    ->with(['submitter:id,name', 'creator:id,name'])
+                    ->orderByRaw('approver_id = ? desc', [$user->id])
+                    ->orderBy('submitted_at')
+                    ->limit(20)
+                    ->get()
+                    ->map(fn (Quotation $quotation): array => [
+                        'id' => $quotation->id,
+                        'number' => $quotation->quotation_number,
+                        'customer' => $quotation->customer_company ?: $quotation->customer_name,
+                        'requested_by' => $quotation->submitter->name ?? $quotation->creator?->name,
+                        'for_you' => $quotation->approver_id === $user->id,
+                        'total' => round((float) $quotation->total, 2),
+                        'currency' => $quotation->currency ?: 'USD',
+                        'submitted_at' => $quotation->submitted_at?->toIso8601String(),
+                    ])->all()
+                : null,
             'filters' => [
                 'search' => $request->string('search')->toString(),
                 'status' => $request->string('status')->toString(),
@@ -121,6 +175,8 @@ class DashboardController extends Controller
             ],
             'abilities' => [
                 'createQuotation' => $this->context->can($request, SalesExecutivePermissions::QUOTATIONS_CREATE),
+                // Paste customer message (P2): opens Create with the paste dialog.
+                'pasteMessage' => $this->context->can($request, SalesExecutivePermissions::QUOTATIONS_CREATE, Feature::MANUAL_QUOTATION_CREATION),
                 'viewCustomers' => $this->context->can($request, SalesExecutivePermissions::CUSTOMERS_VIEW),
                 'viewProducts' => $this->context->can($request, SalesExecutivePermissions::PRODUCTS_VIEW),
                 'viewFollowUps' => $this->context->can($request, SalesExecutivePermissions::FOLLOW_UPS_VIEW),
@@ -151,6 +207,9 @@ class DashboardController extends Controller
             $term = '%'.$search.'%';
             $builder->where(function (Builder $inner) use ($term): void {
                 $inner->where('quotation_number', 'like', $term)
+                    ->orWhere('title', 'like', $term)
+                    ->orWhere('customer_name', 'like', $term)
+                    ->orWhere('customer_company', 'like', $term)
                     ->orWhereHas('customer', fn (Builder $customer) => $customer
                         ->where('name', 'like', $term)
                         ->orWhere('email', 'like', $term));
@@ -215,16 +274,24 @@ class DashboardController extends Controller
         return [
             'id' => $quotation->id,
             'number' => $quotation->quotation_number,
-            'customer' => $quotation->customer?->name,
-            'customer_email' => $quotation->customer?->email,
+            // P2 chips: Rev n, Lead, and the title under the number.
+            'title' => $quotation->title,
+            'revision' => $quotation->revision,
+            'from_lead' => $quotation->lead_id !== null,
+            'currency' => $quotation->currency ?: 'USD',
+            // The snapshot taken when saved, so later customer edits never
+            // rewrite the list.
+            'customer' => $quotation->customer_company ?: ($quotation->customer_name ?? $quotation->customer?->name),
+            'customer_email' => $quotation->customer_email ?? $quotation->customer?->email,
             'issue_date' => $quotation->issue_date->toDateString(),
             'valid_until' => $quotation->valid_until?->toDateString(),
             'total' => round((float) $quotation->total, 2),
             'status' => $quotation->status,
             'status_label' => Quotation::label($quotation->status),
+            'hand_edited' => $quotation->isHandEdited(),
             'actions' => [
                 'view' => true,
-                'edit' => $quotation->status === Quotation::STATUS_DRAFT,
+                'edit' => $quotation->status === Quotation::STATUS_DRAFT && ! $quotation->isHandEdited(),
                 'submit' => $quotation->status === Quotation::STATUS_DRAFT,
                 'send' => $quotation->status === Quotation::STATUS_APPROVED,
                 'accept' => $quotation->status === Quotation::STATUS_SENT,

@@ -26,6 +26,7 @@ import {
 import { QuotationTrendsChart } from '@/components/super-admin/quotation-trends-chart';
 import { StatCard } from '@/components/super-admin/stat-card';
 import { StatusBadge } from '@/components/super-admin/status-badge';
+import { formatDateTime } from '@/lib/format';
 import type {
     ActivityFeed,
     AuditActivity,
@@ -43,21 +44,11 @@ type DepartmentOverview = {
     features: number;
 };
 
-function formatDate(value: string | null): string {
-    if (!value) {
-        return '—';
-    }
-
-    const date = new Date(value);
-
-    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
-}
-
 function ActivityRow({ event }: { event: AuditActivity }) {
     return (
         <tr className="border-t border-slate-100 hover:bg-slate-50">
             <td className="px-3 py-2.5 whitespace-nowrap text-slate-500">
-                {formatDate(event.createdAt)}
+                {formatDateTime(event.createdAt)}
             </td>
             <td className="px-3 py-2.5 text-slate-700">
                 {event.actor ?? 'system'}
@@ -545,7 +536,7 @@ export default function SuperAdminDashboard({
 
                 <div className="flex items-center gap-1.5 text-xs text-slate-400">
                     <CalendarClock className="size-3.5" aria-hidden />
-                    Generated {formatDate(generatedAt)}
+                    Generated {formatDateTime(generatedAt)}
                 </div>
             </div>
         </>

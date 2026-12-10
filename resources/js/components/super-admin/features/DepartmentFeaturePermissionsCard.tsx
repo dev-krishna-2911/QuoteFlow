@@ -15,6 +15,7 @@ import {
     SearchableSelect,
     type SearchableOption,
 } from '@/components/super-admin/searchable-select';
+import { formatDate, formatDateTime } from '@/lib/format';
 import { FeaturePermissionToggle } from './FeaturePermissionToggle';
 import type { DepartmentOption } from '@/types/super-admin';
 
@@ -35,16 +36,6 @@ export type DepartmentCardFilters = {
     department_id: string;
     feature_search: string;
 };
-
-function formatTimestamp(value: string | null): string {
-    if (!value) {
-        return '—';
-    }
-
-    const date = new Date(value);
-
-    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
-}
 
 /**
  * Department-level permission matrix. Departments, toggles, statuses and last
@@ -402,11 +393,11 @@ export function DepartmentFeaturePermissionsCard({
                                                         {cell.lastUpdated ? (
                                                             <span
                                                                 className="text-[10px] text-slate-400"
-                                                                title={`Last updated ${formatTimestamp(cell.lastUpdated)}`}
+                                                                title={`Last updated ${formatDateTime(cell.lastUpdated)}`}
                                                             >
-                                                                {new Date(
+                                                                {formatDate(
                                                                     cell.lastUpdated,
-                                                                ).toLocaleDateString()}
+                                                                )}
                                                             </span>
                                                         ) : null}
                                                     </div>
@@ -414,7 +405,7 @@ export function DepartmentFeaturePermissionsCard({
                                             );
                                         })}
                                         <td className="px-3 py-3 text-xs text-slate-500">
-                                            {formatTimestamp(
+                                            {formatDateTime(
                                                 department.lastUpdated,
                                             )}
                                         </td>

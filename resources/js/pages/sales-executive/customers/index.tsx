@@ -1,7 +1,18 @@
 import { Head, Link, router, useForm } from '@inertiajs/react';
-import { Download, Pencil, Plus, Search, Upload, Users } from 'lucide-react';
+import {
+    Archive,
+    ArchiveRestore,
+    Download,
+    FilePlus2,
+    Pencil,
+    Plus,
+    Search,
+    Upload,
+    Users,
+} from 'lucide-react';
 import { useState } from 'react';
 import { SalesEmptyState } from '@/components/sales-executive/empty-state';
+import { SalesManageTabs } from '@/components/sales-executive/manage-tabs';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import { SalesPagination } from '@/components/sales-executive/pagination';
 import { Button } from '@/components/ui/button';
@@ -24,10 +35,18 @@ type Customer = {
     email: string | null;
     phone: string | null;
     company: string | null;
+    billing_address: string | null;
+    city: string | null;
+    state: string | null;
+    tax_number: string | null;
+    notes: string | null;
+    archived: boolean;
     quotations_count: number;
     total_value: number;
     last_activity: string | null;
 };
+
+type StatusFilter = 'active' | 'archived' | 'all';
 
 type Paginated<T> = {
     data: T[];
@@ -41,19 +60,54 @@ export default function CustomersIndex({
     department,
     customers,
     filters,
+    counts,
     abilities,
 }: {
     department: { id: number; name: string; code: string | null };
     customers: Paginated<Customer>;
-    filters: { search: string };
+    filters: { search: string; status: StatusFilter };
+    counts: { active: number; archived: number };
     abilities: {
         create: boolean;
         update: boolean;
         import: boolean;
         export: boolean;
+        quote: boolean;
     };
 }) {
     const [search, setSearch] = useState(filters.search);
+    const status = filters.status;
+    const setStatus = (next: StatusFilter) =>
+        router.get(
+            '/sales-executive/customers',
+            { search, status: next },
+            { preserveState: true, preserveScroll: true, replace: true },
+        );
+    const archive = (customer: Customer) => {
+        if (
+            window.confirm(
+                `Archive ${customer.name}? Archived customers are hidden from search. Old quotations keep their own copy.`,
+            )
+        ) {
+            router.post(
+                `/sales-executive/customers/${customer.id}/archive`,
+                {},
+                { preserveScroll: true },
+            );
+        }
+    };
+    const restore = (customer: Customer) =>
+        router.post(
+            `/sales-executive/customers/${customer.id}/restore`,
+            {},
+            {
+                preserveScroll: true,
+                onError: (errors) =>
+                    window.alert(
+                        errors.restore ?? 'The customer was not restored.',
+                    ),
+            },
+        );
     const [createOpen, setCreateOpen] = useState(false);
     const [editing, setEditing] = useState<Customer | null>(null);
     const [importOpen, setImportOpen] = useState(false);
@@ -61,7 +115,7 @@ export default function CustomersIndex({
     const applySearch = () => {
         router.get(
             '/sales-executive/customers',
-            { search },
+            { search, status },
             { preserveState: true, preserveScroll: true, replace: true },
         );
     };
@@ -69,7 +123,7 @@ export default function CustomersIndex({
     const goToPage = (page: number) => {
         router.get(
             '/sales-executive/customers',
-            { search, customer_page: page },
+            { search, status, customer_page: page },
             { preserveState: true, preserveScroll: true, replace: true },
         );
     };
@@ -111,18 +165,48 @@ export default function CustomersIndex({
                                     onClick={() => setCreateOpen(true)}
                                 >
                                     <Plus className="size-4" />
-                                    New customer
+                                    Add customer
                                 </Button>
                             )}
                         </>
                     }
                 />
 
+                <SalesManageTabs />
+
                 <Card className="rounded-2xl border-slate-200 bg-white shadow-sm">
                     <CardHeader>
-                        <CardTitle className="text-base text-slate-900">
-                            All customers
-                        </CardTitle>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <CardTitle className="text-base text-slate-900">
+                                Customers
+                            </CardTitle>
+                            <div
+                                role="group"
+                                aria-label="Show customers"
+                                className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+                            >
+                                {(
+                                    [
+                                        ['active', `Active (${counts.active})`],
+                                        [
+                                            'archived',
+                                            `Archived (${counts.archived})`,
+                                        ],
+                                        ['all', 'All'],
+                                    ] as [StatusFilter, string][]
+                                ).map(([value, label]) => (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        aria-pressed={status === value}
+                                        onClick={() => setStatus(value)}
+                                        className={`rounded-md px-3 py-1.5 text-sm font-medium ${status === value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
                         <form
                             className="flex flex-wrap gap-2 pt-2"
                             onSubmit={(event) => {
@@ -137,7 +221,7 @@ export default function CustomersIndex({
                                     onChange={(event) =>
                                         setSearch(event.target.value)
                                     }
-                                    placeholder="Search name, email, phone or company"
+                                    placeholder="Search name, company, phone, email or city"
                                     className="h-10 border-slate-300 pl-9"
                                     aria-label="Search customers"
                                 />
@@ -156,7 +240,7 @@ export default function CustomersIndex({
                                     setSearch('');
                                     router.get(
                                         '/sales-executive/customers',
-                                        {},
+                                        { status },
                                         {
                                             preserveState: true,
                                             preserveScroll: true,
@@ -173,11 +257,17 @@ export default function CustomersIndex({
                         {customers.data.length === 0 ? (
                             <SalesEmptyState
                                 icon={Users}
-                                title="No customers yet"
+                                title={
+                                    status === 'archived'
+                                        ? 'No archived customers'
+                                        : 'No customers yet'
+                                }
                                 description={
                                     filters.search
                                         ? 'No customer matches this search in your department.'
-                                        : 'Add a customer to start creating quotations for your department.'
+                                        : status === 'archived'
+                                          ? 'Archived customers show here and can be restored.'
+                                          : 'Add a customer to start creating quotations for your department.'
                                 }
                                 action={
                                     abilities.create ? (
@@ -186,23 +276,25 @@ export default function CustomersIndex({
                                             onClick={() => setCreateOpen(true)}
                                         >
                                             <Plus className="size-4" />
-                                            New customer
+                                            Add customer
                                         </Button>
                                     ) : undefined
                                 }
                             />
                         ) : (
                             <div className="overflow-x-auto">
-                                <table className="w-full min-w-[860px] text-sm">
+                                <table className="w-full min-w-[1080px] text-sm">
                                     <thead>
                                         <tr className="border-b border-slate-200 text-left text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                                            <th className="py-3 pr-3">Name</th>
                                             <th className="py-3 pr-3">
-                                                Contact
+                                                Customer
                                             </th>
+                                            <th className="py-3 pr-3">Phone</th>
+                                            <th className="py-3 pr-3">Email</th>
                                             <th className="py-3 pr-3">
-                                                Company
+                                                Location / GST
                                             </th>
+                                            <th className="py-3 pr-3">Notes</th>
                                             <th className="py-3 pr-3 text-right">
                                                 Quotations
                                             </th>
@@ -223,19 +315,52 @@ export default function CustomersIndex({
                                                 key={customer.id}
                                                 className="border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
                                             >
-                                                <td className="py-3 pr-3 font-medium text-slate-900">
-                                                    {customer.name}
+                                                <td className="py-3 pr-3">
+                                                    <span className="block font-medium text-slate-900">
+                                                        {customer.name}
+                                                        {customer.archived && (
+                                                            <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                                                Archived
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                    <span className="block text-xs text-slate-500">
+                                                        {customer.company ?? ''}
+                                                    </span>
+                                                </td>
+                                                <td className="py-3 pr-3 whitespace-nowrap text-slate-700">
+                                                    {customer.phone ?? '—'}
+                                                </td>
+                                                <td className="py-3 pr-3 text-slate-600">
+                                                    {customer.email ?? (
+                                                        <span className="text-slate-400">
+                                                            No email
+                                                        </span>
+                                                    )}
                                                 </td>
                                                 <td className="py-3 pr-3 text-slate-600">
                                                     <span className="block">
-                                                        {customer.email ?? '—'}
+                                                        {[
+                                                            customer.city,
+                                                            customer.state,
+                                                        ]
+                                                            .filter(Boolean)
+                                                            .join(', ') || '—'}
                                                     </span>
-                                                    <span className="block text-xs text-slate-400">
-                                                        {customer.phone ?? ''}
-                                                    </span>
+                                                    {customer.tax_number && (
+                                                        <span className="block text-xs text-slate-400">
+                                                            GST{' '}
+                                                            {
+                                                                customer.tax_number
+                                                            }
+                                                        </span>
+                                                    )}
                                                 </td>
-                                                <td className="py-3 pr-3 text-slate-600">
-                                                    {customer.company ?? '—'}
+                                                <td
+                                                    className="max-w-[200px] truncate py-3 pr-3 text-slate-600"
+                                                    title={customer.notes ?? ''}
+                                                >
+                                                    {customer.notes ?? '—'}
                                                 </td>
                                                 <td className="py-3 pr-3 text-right text-slate-600">
                                                     {customer.quotations_count}
@@ -252,18 +377,25 @@ export default function CustomersIndex({
                                                 </td>
                                                 <td className="py-3 text-right">
                                                     <div className="flex items-center justify-end gap-1">
-                                                        <Button
-                                                            asChild
-                                                            variant="ghost"
-                                                            size="sm"
-                                                            className="text-slate-600"
-                                                        >
-                                                            <Link
-                                                                href={`/sales-executive/quotations/create?customer=${customer.id}`}
-                                                            >
-                                                                Quote
-                                                            </Link>
-                                                        </Button>
+                                                        {abilities.quote &&
+                                                            !customer.archived && (
+                                                                <Button
+                                                                    asChild
+                                                                    variant="ghost"
+                                                                    size="sm"
+                                                                    className="text-slate-600"
+                                                                >
+                                                                    <Link
+                                                                        href={`/sales-executive/quotations/create?customer=${customer.id}`}
+                                                                        title={`New quotation for ${customer.name}`}
+                                                                        aria-label={`New quotation for ${customer.name}`}
+                                                                    >
+                                                                        <FilePlus2 className="size-3.5" />
+                                                                        New
+                                                                        quotation
+                                                                    </Link>
+                                                                </Button>
+                                                            )}
                                                         {abilities.update && (
                                                             <Button
                                                                 variant="ghost"
@@ -279,6 +411,36 @@ export default function CustomersIndex({
                                                                 Edit
                                                             </Button>
                                                         )}
+                                                        {abilities.update &&
+                                                            (customer.archived ? (
+                                                                <Button
+                                                                    variant="ghost"
+                                                                    size="sm"
+                                                                    className="text-blue-700"
+                                                                    onClick={() =>
+                                                                        restore(
+                                                                            customer,
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    <ArchiveRestore className="size-3.5" />
+                                                                    Restore
+                                                                </Button>
+                                                            ) : (
+                                                                <Button
+                                                                    variant="ghost"
+                                                                    size="sm"
+                                                                    className="text-slate-500"
+                                                                    onClick={() =>
+                                                                        archive(
+                                                                            customer,
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    <Archive className="size-3.5" />
+                                                                    Archive
+                                                                </Button>
+                                                            ))}
                                                     </div>
                                                 </td>
                                             </tr>
@@ -331,13 +493,28 @@ function CustomerFormDialog({
     customer: Customer | null;
 }) {
     const form = useForm({
+        directory: true,
         name: customer?.name ?? '',
-        email: customer?.email ?? '',
         phone: customer?.phone ?? '',
         company: customer?.company ?? '',
+        email: customer?.email ?? '',
+        billing_address: customer?.billing_address ?? '',
+        city: customer?.city ?? '',
+        state: customer?.state ?? '',
+        tax_number: customer?.tax_number ?? '',
+        notes: customer?.notes ?? '',
     });
 
     const submit = () => {
+        if (
+            customer &&
+            !window.confirm(
+                'New quotations will use the new details. Existing quotations keep their own copy.',
+            )
+        ) {
+            return;
+        }
+
         const options = {
             preserveScroll: true,
             onSuccess: () => {
@@ -355,79 +532,72 @@ function CustomerFormDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent>
+            <DialogContent className="bg-white text-slate-900 sm:max-w-2xl">
                 <DialogHeader>
-                    <DialogTitle>
-                        {customer ? 'Edit customer' : 'New customer'}
+                    <DialogTitle className="text-slate-900">
+                        {customer ? 'Edit customer' : 'Add customer'}
                     </DialogTitle>
-                    <DialogDescription>
-                        Customers are visible only inside your department.
+                    <DialogDescription className="text-slate-500">
+                        Shared by your department and picked on every quotation.
                     </DialogDescription>
                 </DialogHeader>
-                <div className="grid gap-3">
-                    <div>
-                        <Label htmlFor="customer-name">Name</Label>
-                        <Input
-                            id="customer-name"
-                            value={form.data.name}
-                            onChange={(event) =>
-                                form.setData('name', event.target.value)
-                            }
-                            className="mt-1 h-10 border-slate-300"
-                            aria-invalid={Boolean(form.errors.name)}
+                <div className="grid max-h-[60vh] gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
+                    <CustomerField
+                        form={form}
+                        name="name"
+                        label="Customer name *"
+                    />
+                    <CustomerField form={form} name="phone" label="Phone *" />
+                    <CustomerField form={form} name="company" label="Company" />
+                    <CustomerField
+                        form={form}
+                        name="email"
+                        label="Email"
+                        type="email"
+                    />
+                    <div className="sm:col-span-2">
+                        <CustomerField
+                            form={form}
+                            name="billing_address"
+                            label="Address"
                         />
-                        {form.errors.name && (
+                    </div>
+                    <CustomerField form={form} name="city" label="City" />
+                    <CustomerField form={form} name="state" label="State" />
+                    <CustomerField
+                        form={form}
+                        name="tax_number"
+                        label="GST number"
+                    />
+                    <div className="sm:col-span-2">
+                        <Label
+                            htmlFor="customer-notes"
+                            className="text-slate-700"
+                        >
+                            Notes
+                        </Label>
+                        <textarea
+                            id="customer-notes"
+                            rows={3}
+                            maxLength={2000}
+                            value={form.data.notes}
+                            onChange={(event) =>
+                                form.setData('notes', event.target.value)
+                            }
+                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs outline-none focus-visible:border-blue-500 focus-visible:ring-[3px] focus-visible:ring-blue-500/30"
+                        />
+                        {form.errors.notes && (
                             <p className="mt-1 text-sm text-red-600">
-                                {form.errors.name}
+                                {form.errors.notes}
                             </p>
                         )}
-                    </div>
-                    <div>
-                        <Label htmlFor="customer-email">Email</Label>
-                        <Input
-                            id="customer-email"
-                            type="email"
-                            value={form.data.email}
-                            onChange={(event) =>
-                                form.setData('email', event.target.value)
-                            }
-                            className="mt-1 h-10 border-slate-300"
-                            aria-invalid={Boolean(form.errors.email)}
-                        />
-                        {form.errors.email && (
-                            <p className="mt-1 text-sm text-red-600">
-                                {form.errors.email}
-                            </p>
-                        )}
-                    </div>
-                    <div>
-                        <Label htmlFor="customer-phone">Phone</Label>
-                        <Input
-                            id="customer-phone"
-                            value={form.data.phone}
-                            onChange={(event) =>
-                                form.setData('phone', event.target.value)
-                            }
-                            className="mt-1 h-10 border-slate-300"
-                        />
-                    </div>
-                    <div>
-                        <Label htmlFor="customer-company">Company</Label>
-                        <Input
-                            id="customer-company"
-                            value={form.data.company}
-                            onChange={(event) =>
-                                form.setData('company', event.target.value)
-                            }
-                            className="mt-1 h-10 border-slate-300"
-                        />
                     </div>
                 </div>
                 <DialogFooter>
                     <Button
                         type="button"
                         variant="outline"
-                        className="border-slate-300"
+                        className="border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                         onClick={() => onOpenChange(false)}
                     >
                         Cancel
@@ -438,11 +608,57 @@ function CustomerFormDialog({
                         disabled={form.processing}
                         onClick={submit}
                     >
-                        {customer ? 'Save changes' : 'Create customer'}
+                        {customer ? 'Save changes' : 'Add customer'}
                     </Button>
                 </DialogFooter>
             </DialogContent>
         </Dialog>
+    );
+}
+
+type CustomerFieldName =
+    | 'name'
+    | 'phone'
+    | 'company'
+    | 'email'
+    | 'billing_address'
+    | 'city'
+    | 'state'
+    | 'tax_number';
+
+function CustomerField({
+    form,
+    name,
+    label,
+    type = 'text',
+}: {
+    form: {
+        data: Record<CustomerFieldName, string>;
+        errors: Partial<Record<string, string>>;
+        setData: (key: CustomerFieldName, value: string) => void;
+    };
+    name: CustomerFieldName;
+    label: string;
+    type?: string;
+}) {
+    const id = `customer-${name}`;
+    const error = form.errors[name];
+
+    return (
+        <div>
+            <Label htmlFor={id} className="text-slate-700">
+                {label}
+            </Label>
+            <Input
+                id={id}
+                type={type}
+                value={form.data[name]}
+                onChange={(event) => form.setData(name, event.target.value)}
+                className="mt-1 h-10 border-slate-300 bg-white text-slate-900"
+                aria-invalid={Boolean(error)}
+            />
+            {error && <p className="mt-1 text-sm text-red-600">{error}</p>}
+        </div>
     );
 }
 

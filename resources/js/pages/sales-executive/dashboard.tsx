@@ -1,17 +1,24 @@
 import { Head, Link, router } from '@inertiajs/react';
+import { HandEditedChip } from '@/components/sales-executive/hand-text';
 import {
     BadgeCheck,
     Ban,
     CheckCircle2,
+    ClipboardPaste,
     Clock3,
     FilePlus2,
     FileText,
+    Inbox,
     Search,
     Send,
     TrendingUp,
     Wallet,
 } from 'lucide-react';
 import { useState } from 'react';
+import {
+    ApprovalQueue,
+    type ApprovalRow,
+} from '@/components/sales-executive/approval-queue';
 import { SalesEmptyState } from '@/components/sales-executive/empty-state';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
 import { SalesPagination } from '@/components/sales-executive/pagination';
@@ -29,6 +36,7 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { formatCurrency, formatDate } from '@/lib/format';
+import { formatMoney } from '@/components/sales-executive/quotation-document';
 
 type QuotationRow = {
     id: number;
@@ -40,6 +48,11 @@ type QuotationRow = {
     total: number;
     status: string;
     status_label: string;
+    hand_edited?: boolean;
+    title?: string | null;
+    revision?: number;
+    from_lead?: boolean;
+    currency?: string;
     actions: {
         view: boolean;
         edit: boolean;
@@ -78,9 +91,23 @@ export default function SalesExecutiveDashboard({
     trends,
     conversion,
     quotations,
+    approvals,
+    continueDraft,
+    leadsCard,
     filters,
     abilities,
 }: {
+    /** "Leads to quote" (P2); null without leads.view. */
+    leadsCard?: { new: number; sentThisMonth: number } | null;
+    continueDraft?: {
+        id: number;
+        number: string;
+        title: string | null;
+        customer: string | null;
+        total: number;
+        currency: string;
+        updated_at: string | null;
+    } | null;
     employee: { name: string };
     department: { id: number; name: string; code: string | null };
     stats: {
@@ -105,8 +132,9 @@ export default function SalesExecutiveDashboard({
         breakdown: { status: string; label: string; count: number }[];
     };
     quotations: Paginated<QuotationRow>;
+    approvals?: ApprovalRow[] | null;
     filters: { search: string; status: string; from: string; to: string };
-    abilities: { createQuotation: boolean };
+    abilities: { createQuotation: boolean; pasteMessage?: boolean };
 }) {
     const [search, setSearch] = useState(filters.search);
     const [status, setStatus] = useState(filters.status);
@@ -161,20 +189,82 @@ export default function SalesExecutiveDashboard({
                     description={`${department.name}${department.code ? ` (${department.code})` : ''} · department-scoped sales pipeline`}
                     actions={
                         abilities.createQuotation ? (
-                            <Button
-                                asChild
-                                className="h-10 bg-blue-600 hover:bg-blue-700"
-                            >
-                                <Link href="/sales-executive/quotations/create">
-                                    <FilePlus2 className="size-4" />
-                                    Create New Quotation
-                                </Link>
-                            </Button>
+                            <div className="flex flex-wrap gap-2">
+                                {abilities.pasteMessage && (
+                                    <Button
+                                        asChild
+                                        variant="outline"
+                                        className="h-10 border-slate-300 bg-white text-slate-800"
+                                    >
+                                        <Link href="/sales-executive/quotations/create?paste=1">
+                                            <ClipboardPaste className="size-4" />
+                                            Paste customer message
+                                        </Link>
+                                    </Button>
+                                )}
+                                <Button
+                                    asChild
+                                    className="h-10 bg-blue-600 hover:bg-blue-700"
+                                >
+                                    <Link href="/sales-executive/quotations/create">
+                                        <FilePlus2 className="size-4" />
+                                        Create New Quotation
+                                    </Link>
+                                </Button>
+                            </div>
                         ) : undefined
                     }
                 />
 
-                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {continueDraft && abilities.createQuotation && (
+                    <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-5 py-4">
+                        <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900">
+                                Continue your draft {continueDraft.number}
+                            </p>
+                            <p className="truncate text-sm text-slate-600">
+                                {[
+                                    continueDraft.title,
+                                    continueDraft.customer,
+                                    formatMoney(
+                                        continueDraft.total,
+                                        continueDraft.currency,
+                                    ),
+                                    continueDraft.updated_at
+                                        ? `changed ${formatDate(continueDraft.updated_at)}`
+                                        : null,
+                                ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                            </p>
+                        </div>
+                        <Button
+                            asChild
+                            className="h-10 bg-blue-600 hover:bg-blue-700"
+                        >
+                            <Link
+                                href={`/sales-executive/quotations/${continueDraft.id}/edit`}
+                            >
+                                Continue draft
+                            </Link>
+                        </Button>
+                    </section>
+                )}
+
+                {approvals && (
+                    <ApprovalQueue
+                        rows={approvals}
+                        basePath="/sales-executive/quotations"
+                    />
+                )}
+
+                <div
+                    className={
+                        leadsCard
+                            ? 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3'
+                            : 'grid gap-4 sm:grid-cols-2 xl:grid-cols-4'
+                    }
+                >
                     <SalesStatCard
                         label="Total Quotations"
                         value={stats.totalQuotations}
@@ -231,6 +321,21 @@ export default function SalesExecutiveDashboard({
                         accent="blue"
                         hint={`${formatCurrency(stats.acceptedValue)} accepted`}
                     />
+                    {leadsCard && (
+                        <Link
+                            href="/sales-executive/leads"
+                            className="rounded-2xl focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none"
+                        >
+                            <SalesStatCard
+                                label="Leads to quote"
+                                value={leadsCard.new}
+                                icon={Inbox}
+                                accent="indigo"
+                                hint={`${leadsCard.sentThisMonth} sent this month`}
+                                className="h-full transition hover:border-blue-300"
+                            />
+                        </Link>
+                    )}
                 </div>
 
                 <div className="grid gap-4 xl:grid-cols-[2fr_1fr]">
@@ -306,8 +411,8 @@ export default function SalesExecutiveDashboard({
                                     Recent Quotations
                                 </CardTitle>
                                 <p className="text-sm text-slate-500">
-                                    Search by number, customer or email, then
-                                    narrow by status and date.
+                                    Search by number, title, customer or email,
+                                    then narrow by status and date.
                                 </p>
                             </div>
                         </div>
@@ -325,7 +430,7 @@ export default function SalesExecutiveDashboard({
                                     onChange={(event) =>
                                         setSearch(event.target.value)
                                     }
-                                    placeholder="Search number, customer or email"
+                                    placeholder="Search number, title, customer or email"
                                     className="h-10 border-slate-300 pl-9 focus-visible:border-blue-500 focus-visible:ring-blue-500/30"
                                     aria-label="Search quotations"
                                 />
@@ -451,6 +556,25 @@ export default function SalesExecutiveDashboard({
                                                     >
                                                         {row.number}
                                                     </Link>
+                                                    {(row.revision ?? 0) >
+                                                        0 && (
+                                                        <span className="ml-1.5 rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700">
+                                                            Rev {row.revision}
+                                                        </span>
+                                                    )}
+                                                    {row.from_lead && (
+                                                        <span className="ml-1.5 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                                            Lead
+                                                        </span>
+                                                    )}
+                                                    {row.title && (
+                                                        <span
+                                                            className="block max-w-[260px] truncate text-xs font-normal text-slate-500"
+                                                            title={row.title}
+                                                        >
+                                                            {row.title}
+                                                        </span>
+                                                    )}
                                                 </td>
                                                 <td className="py-3 pr-3">
                                                     <span className="block text-slate-800">
@@ -465,13 +589,19 @@ export default function SalesExecutiveDashboard({
                                                     {formatDate(row.issue_date)}
                                                 </td>
                                                 <td className="py-3 pr-3 text-right font-medium text-slate-900">
-                                                    {formatCurrency(row.total)}
+                                                    {formatMoney(
+                                                        row.total,
+                                                        row.currency ?? 'USD',
+                                                    )}
                                                 </td>
                                                 <td className="py-3 pr-3">
                                                     <SalesStatusBadge
                                                         status={row.status}
                                                         label={row.status_label}
                                                     />
+                                                    {row.hand_edited && (
+                                                        <HandEditedChip />
+                                                    )}
                                                 </td>
                                                 <td className="py-3">
                                                     <div className="flex flex-wrap items-center justify-end gap-1">

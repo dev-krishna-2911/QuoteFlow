@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { formatDateTime } from '@/lib/format';
 import { FeaturePermissionToggle } from './FeaturePermissionToggle';
 import { FeatureSearchFilters } from './FeatureSearchFilters';
 import type { DepartmentOption } from '@/types/super-admin';
@@ -264,9 +265,9 @@ export function EmployeeFeaturePermissionsCard({
                                         })}
                                         <td className="px-3 py-3 text-xs text-slate-500">
                                             {emp.lastUpdated
-                                                ? new Date(
+                                                ? formatDateTime(
                                                       emp.lastUpdated,
-                                                  ).toLocaleString()
+                                                  )
                                                 : '—'}
                                         </td>
                                     </tr>
