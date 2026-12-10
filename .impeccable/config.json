@@ -1,0 +1,14 @@
+{
+    "detector": {
+        "ignoreRules": [],
+        "ignoreFiles": [],
+        "ignoreValues": [
+            {
+                "rule": "overused-font",
+                "value": "instrument sans",
+                "createdAt": "2026-12-06T08:07:54.745Z",
+                "reason": "Project standing theme rule: .ai/rules/frontend-ui-theme.md:54 and resources/css/app.css:12 set Instrument Sans as the app font; the prototype must match the real app"
+            }
+        ]
+    }
+}

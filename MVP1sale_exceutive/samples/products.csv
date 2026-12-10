@@ -1,0 +1,8 @@
+﻿Item,Description,Qty,Unit,Unit price,Disc %,GST %,Image,Customer,Mobile,Company,Email
+Glass bottle 500 ml,"Clear glass, screw cap",1000,pcs,12,,18%,bottle.png,Ravi Mehta,+91 98111 22334,Sunrise Retail Pvt Ltd,ravi@sunrise.example
+"Ball pen, blue",Pack of 10,500,pcs,8,5,12%,pen.png,,,,
+MI phone,"6 GB RAM, 128 GB",2,nos,"12,000",,18%,mi-phone.png,,,,
+Redmi phone,"4 GB RAM, 64 GB",1,nos,"9,000",,18%,redmi-phone.png,,,,
+Phone cover,"Silicone, purple",3,pcs,250,,18%,phone-cover.png,,,,
+Delivery and setup,"At the shop, one visit",1,job,"₹ 1,500",,18%,,,,,
+Total,,,,,,,,,,,
