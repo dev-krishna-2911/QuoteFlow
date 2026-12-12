@@ -128,6 +128,63 @@ class Item extends Model
         return $query->whereNull('archived_at');
     }
 
+    /**
+     * The unit price for the choices on a line: the item's own price plus the
+     * price of each choice picked (a spec row of the line is matched to the
+     * item's by name, its value to a choice by text).
+     *
+     * @param  list<array<string, mixed>>  $lineRows
+     */
+    public function priceFor(array $lineRows): float
+    {
+        $picked = [];
+        foreach ($lineRows as $row) {
+            $picked[mb_strtolower(trim((string) ($row['name'] ?? '')))] = mb_strtolower(trim((string) ($row['value'] ?? '')));
+        }
+
+        $total = (float) $this->price;
+        foreach ($this->specRows as $row) {
+            $prices = $row->option_prices;
+            $value = $picked[mb_strtolower(trim($row->name))] ?? null;
+            if (! is_array($prices) || $value === null) {
+                continue;
+            }
+            foreach ($row->options ?? [] as $position => $option) {
+                if (mb_strtolower(trim($option)) === $value) {
+                    $total += (float) ($prices[$position] ?? 0);
+
+                    break;
+                }
+            }
+        }
+
+        return round($total, 2);
+    }
+
+    /** The lowest price the item can reach with its priced choices; null when no choice is priced. */
+    public function startingPrice(): ?float
+    {
+        if (! $this->hasOptionPrices()) {
+            return null;
+        }
+
+        $total = (float) $this->price;
+        foreach ($this->specRows as $row) {
+            $prices = $row->pricedChoices();
+            if ($prices !== null) {
+                $total += (float) min($prices);
+            }
+        }
+
+        return round($total, 2);
+    }
+
+    /** True when any spec of the item carries prices for its choices. */
+    public function hasOptionPrices(): bool
+    {
+        return $this->specRows->contains(fn (ItemSpecRow $row): bool => $row->pricedChoices() !== null);
+    }
+
     /** "6 kW · Raycus · 1500 x 3000 mm": the key specs that have a value. */
     public function keySpecs(): string
     {

@@ -39,6 +39,10 @@ export type StandardSpecRow = {
     unit: string | null;
     /** The choices the item offers: picking one of them is not a change. */
     options?: string[] | null;
+    /** What each choice adds to the unit price, in the order of `options`. */
+    option_prices?: number[] | null;
+    /** The spec whose choice this one goes along with. */
+    follows?: string | null;
 };
 
 export type FormSubLine = {
@@ -107,6 +111,7 @@ export type LibraryItem = {
         value: string | null;
         unit: string | null;
         options?: string[] | null;
+        option_prices?: number[] | null;
         follows?: string | null;
         is_key: boolean;
         is_printed: boolean;
@@ -160,7 +165,30 @@ const standardOf = (item: LibraryItem): StandardSpecRow[] =>
         value: row.value,
         unit: row.unit,
         ...(row.options ? { options: row.options } : {}),
+        ...(row.option_prices ? { option_prices: row.option_prices } : {}),
+        ...(row.options && row.follows ? { follows: row.follows } : {}),
     }));
+
+/** A spec sets the price only when the imported data gives its choices a price above 0. */
+export const setsPrice = (prices?: number[] | null) =>
+    (prices ?? []).some((price) => price > 0);
+
+const sameText = (a: string | null | undefined, b: string | null | undefined) =>
+    (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+
+/** Where a value sits among a spec's choices, or -1. */
+const choiceAt = (row: StandardSpecRow | undefined, value: string) =>
+    (row?.options ?? []).findIndex((option) => sameText(option, value));
+
+/** What a value adds to the price: null when it is not one of the priced choices. */
+const choicePrice = (
+    row: StandardSpecRow | undefined,
+    value: string,
+): number | null => {
+    const at = choiceAt(row, value);
+
+    return at >= 0 && row?.option_prices ? (row.option_prices[at] ?? 0) : null;
+};
 
 const subLinesOf = (
     item: LibraryItem,
@@ -181,6 +209,38 @@ const subLinesOf = (
             tax_rate: sub.tax_rate,
             chosen: role === 'optional' && sub.default_on,
         }));
+
+/**
+ * What each priced choice picked adds to the item's own price. `values` are
+ * the spec values in the order of `item.spec_rows`.
+ */
+export function pricedChoices(
+    item: LibraryItem,
+    values: string[],
+): { name: string; choice: string; amount: number }[] {
+    const out: { name: string; choice: string; amount: number }[] = [];
+
+    item.spec_rows.forEach((row, index) => {
+        const prices = row.option_prices ?? [];
+        const position = (row.options ?? []).findIndex(
+            (option) =>
+                option.trim().toLowerCase() ===
+                (values[index] ?? '').trim().toLowerCase(),
+        );
+
+        if (setsPrice(prices) && position >= 0) {
+            out.push({
+                name: row.name,
+                choice: [row.options?.[position], row.unit]
+                    .filter(Boolean)
+                    .join(' '),
+                amount: prices[position] ?? 0,
+            });
+        }
+    });
+
+    return out;
+}
 
 /** A new quotation line filled from a library item (section 7.1). */
 export function lineFromItem(item: LibraryItem) {
@@ -834,6 +894,22 @@ export function ItemLineCard({
                         }
                         )
                     </Button>
+                    {(item.spec_standard ?? []).some((row) =>
+                        setsPrice(row.option_prices),
+                    ) && (
+                        <button
+                            type="button"
+                            title="Open the specs to change what sets the price"
+                            className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-blue-800 hover:bg-blue-100"
+                            onClick={() => setSpecsOpen(true)}
+                        >
+                            Price set by:{' '}
+                            {(item.spec_standard ?? [])
+                                .filter((row) => setsPrice(row.option_prices))
+                                .map((row) => row.name)
+                                .join(', ')}
+                        </button>
+                    )}
                     {changes > 0 && (
                         <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-medium text-amber-800">
                             {changes} changed from standard
@@ -869,8 +945,25 @@ export function ItemLineCard({
                 name={item.name ?? ''}
                 rows={specRows}
                 standard={item.spec_standard ?? null}
-                onSave={(rows) => {
-                    onChange({ spec_rows: rows });
+                currency={currency}
+                money={money}
+                unitPrice={Number(item.unit_price) || 0}
+                onSave={(rows, delta) => {
+                    onChange({
+                        spec_rows: rows,
+                        ...(delta !== 0
+                            ? {
+                                  unit_price:
+                                      Math.round(
+                                          Math.max(
+                                              0,
+                                              (Number(item.unit_price) || 0) +
+                                                  delta,
+                                          ) * 100,
+                                      ) / 100,
+                              }
+                            : {}),
+                    });
                     setSpecsOpen(false);
                 }}
             />
@@ -925,6 +1018,9 @@ function SpecsDialog({
     name,
     rows,
     standard,
+    currency,
+    money,
+    unitPrice,
     onSave,
 }: {
     open: boolean;
@@ -932,7 +1028,10 @@ function SpecsDialog({
     name: string;
     rows: FormSpecRow[];
     standard: StandardSpecRow[] | null;
-    onSave: (rows: FormSpecRow[]) => void;
+    currency: string;
+    money: (value: number, currency: string) => string;
+    unitPrice: number;
+    onSave: (rows: FormSpecRow[], priceChange: number) => void;
 }) {
     const [draft, setDraft] = useState<FormSpecRow[]>(rows);
     const base = specIndex(standard ?? []);
@@ -948,6 +1047,67 @@ function SpecsDialog({
         setDraft(
             draft.map((row, i) => (i === index ? { ...row, ...patch } : row)),
         );
+
+    // The standard row of a draft row (a blank section continues the one above).
+    const standardFor = (list: FormSpecRow[], index: number) => {
+        let carry = '';
+
+        for (let i = 0; i <= index; i++) {
+            carry = list[i].section.trim() || carry;
+        }
+
+        return baseRows.get(specKey(carry, list[index].name));
+    };
+
+    // Pick a choice: the specs that go along with it move to the same position.
+    const pickChoice = (
+        index: number,
+        standardRow: StandardSpecRow,
+        next: string,
+    ) => {
+        const position = choiceAt(standardRow, next);
+
+        setDraft(
+            draft.map((row, i) => {
+                if (i === index) {
+                    return {
+                        ...row,
+                        value: next,
+                        unit: row.unit || standardRow.unit || '',
+                    };
+                }
+
+                const mine = standardFor(draft, i);
+                const choices = mine?.options ?? [];
+
+                if (
+                    position >= 0 &&
+                    mine?.follows &&
+                    sameText(mine.follows, standardRow.name) &&
+                    choices.length === (standardRow.options ?? []).length
+                ) {
+                    return { ...row, value: choices[position] };
+                }
+
+                return row;
+            }),
+        );
+    };
+
+    // What the unit price does with these choices, against what it is now.
+    const factors = draft
+        .map((row, index) => ({ row, index, std: standardFor(draft, index) }))
+        .filter((entry) => setsPrice(entry.std?.option_prices));
+    const priceChange = factors.reduce((sum, { row, index, std }) => {
+        const before = choicePrice(std, rows[index]?.value ?? '');
+        const after = choicePrice(std, row.value);
+
+        return before !== null &&
+            after !== null &&
+            sameText(rows[index]?.name, row.name)
+            ? sum + (after - before)
+            : sum;
+    }, 0);
     const keyCount = draft.filter((row) => row.is_key).length;
     let section = '';
 
@@ -970,6 +1130,50 @@ function SpecsDialog({
                         values are marked and shown to the approver.
                     </DialogDescription>
                 </DialogHeader>
+                {factors.length > 0 && (
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-sm text-slate-800">
+                        <p className="text-xs font-semibold tracking-wide text-blue-800 uppercase">
+                            What sets the price
+                        </p>
+                        <ul className="mt-1 flex flex-col gap-0.5">
+                            {factors.map(({ row, index, std }) => {
+                                const price = choicePrice(std, row.value);
+
+                                return (
+                                    <li
+                                        key={index}
+                                        className="flex justify-between gap-3"
+                                    >
+                                        <span>
+                                            {row.name}:{' '}
+                                            {[row.value, row.unit]
+                                                .filter(Boolean)
+                                                .join(' ')}
+                                        </span>
+                                        <span>
+                                            {price === null
+                                                ? 'your own value: price unchanged'
+                                                : money(price, currency)}
+                                        </span>
+                                    </li>
+                                );
+                            })}
+                            <li className="mt-1 flex justify-between gap-3 border-t border-blue-200 pt-1 font-semibold">
+                                <span>Unit price</span>
+                                <span>
+                                    {priceChange === 0
+                                        ? money(unitPrice, currency)
+                                        : `${money(unitPrice, currency)} → ${money(Math.max(0, unitPrice + priceChange), currency)}`}
+                                </span>
+                            </li>
+                        </ul>
+                        <p className="mt-1 text-xs text-slate-500">
+                            Specs marked “Sets price” have choices with a price.
+                            Pick another choice and the unit price changes when
+                            you press Use these specs.
+                        </p>
+                    </div>
+                )}
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
                     <table className="w-full min-w-[720px] text-sm">
                         <thead className="bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase">
@@ -1028,6 +1232,13 @@ function SpecsDialog({
                                                     })
                                                 }
                                             />
+                                            {setsPrice(
+                                                standardRow?.option_prices,
+                                            ) && (
+                                                <span className="mt-1 inline-block rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
+                                                    Sets price
+                                                </span>
+                                            )}
                                         </td>
                                         <td className="px-2 py-1">
                                             <div className="flex items-center gap-1">
@@ -1037,17 +1248,125 @@ function SpecsDialog({
                                                         aria-hidden
                                                     />
                                                 )}
-                                                <Input
-                                                    aria-label={`Value of spec row ${index + 1}`}
-                                                    maxLength={255}
-                                                    value={row.value}
-                                                    onChange={(event) =>
-                                                        setRow(index, {
-                                                            value: event.target
-                                                                .value,
-                                                        })
-                                                    }
-                                                />
+                                                {standardRow &&
+                                                (standardRow.options ?? [])
+                                                    .length > 1 ? (
+                                                    <div className="flex w-full flex-col gap-1">
+                                                        <select
+                                                            aria-label={`Choice for spec row ${index + 1}`}
+                                                            className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-900"
+                                                            value={
+                                                                choiceAt(
+                                                                    standardRow,
+                                                                    row.value,
+                                                                ) >= 0
+                                                                    ? (
+                                                                          standardRow.options ??
+                                                                          []
+                                                                      )[
+                                                                          choiceAt(
+                                                                              standardRow,
+                                                                              row.value,
+                                                                          )
+                                                                      ]
+                                                                    : '__own'
+                                                            }
+                                                            onChange={(event) =>
+                                                                event.target
+                                                                    .value ===
+                                                                '__own'
+                                                                    ? setRow(
+                                                                          index,
+                                                                          {
+                                                                              value: '',
+                                                                          },
+                                                                      )
+                                                                    : pickChoice(
+                                                                          index,
+                                                                          standardRow,
+                                                                          event
+                                                                              .target
+                                                                              .value,
+                                                                      )
+                                                            }
+                                                        >
+                                                            {(
+                                                                standardRow.options ??
+                                                                []
+                                                            ).map(
+                                                                (
+                                                                    option,
+                                                                    at,
+                                                                ) => (
+                                                                    <option
+                                                                        key={`${option}${at}`}
+                                                                        value={
+                                                                            option
+                                                                        }
+                                                                    >
+                                                                        {[
+                                                                            option,
+                                                                            standardRow.unit,
+                                                                        ]
+                                                                            .filter(
+                                                                                Boolean,
+                                                                            )
+                                                                            .join(
+                                                                                ' ',
+                                                                            )}
+                                                                        {standardRow
+                                                                            .option_prices?.[
+                                                                            at
+                                                                        ] !==
+                                                                        undefined
+                                                                            ? ` — ${money(standardRow.option_prices[at], currency)}`
+                                                                            : ''}
+                                                                    </option>
+                                                                ),
+                                                            )}
+                                                            <option value="__own">
+                                                                Other value…
+                                                            </option>
+                                                        </select>
+                                                        {choiceAt(
+                                                            standardRow,
+                                                            row.value,
+                                                        ) < 0 && (
+                                                            <Input
+                                                                aria-label={`Value of spec row ${index + 1}`}
+                                                                maxLength={255}
+                                                                value={
+                                                                    row.value
+                                                                }
+                                                                onChange={(
+                                                                    event,
+                                                                ) =>
+                                                                    setRow(
+                                                                        index,
+                                                                        {
+                                                                            value: event
+                                                                                .target
+                                                                                .value,
+                                                                        },
+                                                                    )
+                                                                }
+                                                            />
+                                                        )}
+                                                    </div>
+                                                ) : (
+                                                    <Input
+                                                        aria-label={`Value of spec row ${index + 1}`}
+                                                        maxLength={255}
+                                                        value={row.value}
+                                                        onChange={(event) =>
+                                                            setRow(index, {
+                                                                value: event
+                                                                    .target
+                                                                    .value,
+                                                            })
+                                                        }
+                                                    />
+                                                )}
                                             </div>
                                             {changed && (
                                                 <p className="mt-0.5 text-xs text-amber-700">
@@ -1176,7 +1495,7 @@ function SpecsDialog({
                     <Button
                         type="button"
                         className="bg-blue-600 hover:bg-blue-700"
-                        onClick={() => onSave(draft)}
+                        onClick={() => onSave(draft, priceChange)}
                     >
                         Use these specs
                     </Button>

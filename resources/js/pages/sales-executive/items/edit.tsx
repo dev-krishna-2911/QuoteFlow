@@ -53,6 +53,8 @@ type SpecRow = {
     unit: string;
     /** The choices, as typed: "6 | 8 | 10". */
     options: string;
+    /** What each choice adds to the price, as typed: "4200 | 4800 | 6200". */
+    option_prices: string;
     /** The spec whose choice this one goes along with. */
     follows: string;
     note: string;
@@ -102,6 +104,7 @@ type ItemPayload = {
         value: string | null;
         unit: string | null;
         options?: string[] | null;
+        option_prices?: number[] | null;
         follows?: string | null;
         note: string | null;
         is_key: boolean;
@@ -180,6 +183,7 @@ const blankRow = (section = ''): SpecRow => ({
     value: '',
     unit: '',
     options: '',
+    option_prices: '',
     follows: '',
     note: '',
     is_key: false,
@@ -201,6 +205,7 @@ const toRows = (rows: ItemPayload['spec_rows']): SpecRow[] =>
         value: row.value ?? '',
         unit: row.unit ?? '',
         options: (row.options ?? []).join(' | '),
+        option_prices: (row.option_prices ?? []).join(' | '),
         follows: row.follows ?? '',
         note: row.note ?? '',
         is_key: row.is_key,
@@ -496,6 +501,9 @@ export default function ItemEdit({
                 value: row.value || null,
                 unit: row.unit || null,
                 options: row.options.trim() || null,
+                option_prices: row.options.trim()
+                    ? row.option_prices.trim() || null
+                    : null,
                 follows: row.options.trim() ? row.follows || null : null,
                 note: row.note || null,
                 is_key: row.is_key,
@@ -1412,6 +1420,21 @@ function SpecsTab({
                                                 })
                                             }
                                         />
+                                        {row.options.includes('|') && (
+                                            <Input
+                                                aria-label={`Price of each choice of row ${index + 1}`}
+                                                className="mt-1"
+                                                placeholder="Price each: 4200 | 4800"
+                                                title="What each choice adds to the unit price, in the same order as the choices. Leave empty if the choices do not change the price."
+                                                value={row.option_prices}
+                                                onChange={(event) =>
+                                                    setRow(index, {
+                                                        option_prices:
+                                                            event.target.value,
+                                                    })
+                                                }
+                                            />
+                                        )}
                                         {row.options.includes('|') &&
                                             drivers.some(
                                                 (driver) =>

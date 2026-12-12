@@ -273,8 +273,11 @@ class QuotationCalculator
             throw ValidationException::withMessages(["items.$index.quantity" => 'Quantity must be between 1 and '.self::MAX_QUANTITY.'.']);
         }
 
+        $specRows = $this->lineSpecRows($row['spec_rows'] ?? null);
+
         if ($fixed) {
-            $unitPrice = round((float) $item->price, 2);
+            // The item's price plus the price of each choice picked on the line.
+            $unitPrice = $item->priceFor($specRows);
             $taxRate = round((float) $item->tax_rate, 2);
             $cap = round(max(0.0, min(self::MAX_DISCOUNT_PERCENT, (float) ($item->max_discount_percent ?? 0))), 2);
         } else {
@@ -303,7 +306,6 @@ class QuotationCalculator
             ]);
         }
 
-        $specRows = $this->lineSpecRows($row['spec_rows'] ?? null);
         [$version, $standard] = $this->specStandard($item, (int) ($row['item_version'] ?? 0), $standards);
 
         $description = trim((string) ($row['description'] ?? ''));
@@ -529,6 +531,9 @@ class QuotationCalculator
             'unit' => $row->unit,
             // The choices the item offers: picking one of them is not a change.
             ...($row->options === null ? [] : ['options' => $row->options]),
+            // What each choice adds to the price, and the spec a choice goes along with.
+            ...($row->option_prices === null ? [] : ['option_prices' => $row->option_prices]),
+            ...($row->options === null || $row->follows === null ? [] : ['follows' => $row->follows]),
         ])->all())];
     }
 

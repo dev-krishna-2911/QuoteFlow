@@ -18,7 +18,7 @@ use Illuminate\Validation\ValidationException;
  * editor and the Excel import. Everything is plain text; prices are only
  * defaults: the quotation server still recomputes every line.
  *
- * @phpstan-type SpecRowData array{section: ?string, name: string, value: ?string, unit: ?string, options: ?list<string>, follows: ?string, note: ?string, is_key: bool, is_printed: bool}
+ * @phpstan-type SpecRowData array{section: ?string, name: string, value: ?string, unit: ?string, options: ?list<string>, option_prices: ?list<float>, follows: ?string, note: ?string, is_key: bool, is_printed: bool}
  * @phpstan-type SubProductData array{child_item_id: ?int, product_id: ?int, name: string, role: string, label: string, quantity: int, follows_main: bool, default_on: bool, price: float, tax_rate: float, unit: ?string, note: ?string}
  * @phpstan-type ItemData array{attributes: array<string, mixed>, spec_rows: list<SpecRowData>, sub_products: list<SubProductData>}
  */
@@ -373,6 +373,11 @@ class ItemLibrary
             $note = $this->text($row['note'] ?? null, 255);
             $options = $this->options($row['options'] ?? null);
             $follows = $this->text($row['follows'] ?? null, 120);
+            $prices = $this->optionPrices($row['option_prices'] ?? null, $options);
+            if ($prices === false) {
+                $errors['spec_rows.'.$index] = 'Row '.($index + 1).': give one price for each choice (a number, 0 or more), in the same order.';
+                $prices = null;
+            }
 
             if ($rowSection === null && $name === null && $value === null && $unit === null && $note === null && $options === null) {
                 continue;
@@ -400,6 +405,7 @@ class ItemLibrary
                 'value' => $value,
                 'unit' => $unit,
                 'options' => $options,
+                'option_prices' => $prices,
                 'follows' => $options === null ? null : $follows,
                 'note' => $note,
                 'is_key' => $isKey,
@@ -556,6 +562,43 @@ class ItemLibrary
     }
 
     /**
+     * One price per choice, in the same order. Null when none are given;
+     * false when they are not numbers or do not match the choices.
+     *
+     * @param  list<string>|null  $options
+     * @return list<float>|false|null
+     */
+    private function optionPrices(mixed $value, ?array $options): array|false|null
+    {
+        if (is_string($value)) {
+            $value = explode('|', $value);
+        }
+        if (! is_array($value)) {
+            return null;
+        }
+        $value = array_values(array_filter($value, fn ($price): bool => $price !== null && trim((string) (is_scalar($price) ? $price : '')) !== ''));
+        if ($value === [] || $options === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($value as $price) {
+            $number = is_scalar($price) ? str_replace([',', ' '], '', (string) $price) : '';
+            if (! is_numeric($number) || (float) $number < 0 || (float) $number > 100000000) {
+                return false;
+            }
+            $out[] = round((float) $number, 2);
+        }
+
+        if (count($out) !== count($options)) {
+            return false;
+        }
+
+        // Prices that are all 0 price nothing: the spec is not a price factor.
+        return max($out) > 0 ? $out : null;
+    }
+
+    /**
      * The choices of a spec: a list, or text with the choices split by "|".
      * Fewer than two choices is no choice at all.
      *
@@ -621,7 +664,7 @@ class ItemLibrary
     {
         return md5((string) json_encode([
             $item->only(['name', 'code', 'category', 'item_type', 'unit', 'price', 'tax_rate', 'hsn', 'description', 'keywords', 'fixed_price', 'max_discount_percent', 'image_id', 'datasheet']),
-            $item->specRows->map(fn (ItemSpecRow $row) => $row->only(['section', 'name', 'value', 'unit', 'options', 'follows', 'note', 'is_key', 'is_printed']))->all(),
+            $item->specRows->map(fn (ItemSpecRow $row) => $row->only(['section', 'name', 'value', 'unit', 'options', 'option_prices', 'follows', 'note', 'is_key', 'is_printed']))->all(),
             $item->subProducts->map(fn (ItemSubProduct $sub) => $sub->only(['child_item_id', 'product_id', 'name', 'role', 'label', 'quantity', 'follows_main', 'default_on', 'price', 'tax_rate', 'unit', 'note']))->all(),
         ]));
     }
@@ -647,7 +690,7 @@ class ItemLibrary
             'updated_by' => $item->updater?->name,
             'updated_at' => $item->updated_at?->toIso8601String(),
             'key_specs' => $item->keySpecs(),
-            'spec_rows' => $item->specRows->map(fn (ItemSpecRow $row): array => $row->only(['section', 'name', 'value', 'unit', 'options', 'follows', 'note', 'is_key', 'is_printed']))->all(),
+            'spec_rows' => $item->specRows->map(fn (ItemSpecRow $row): array => $row->only(['section', 'name', 'value', 'unit', 'options', 'option_prices', 'follows', 'note', 'is_key', 'is_printed']))->all(),
             'sub_products' => $item->subProducts->map(fn (ItemSubProduct $sub): array => [
                 ...$sub->only(['child_item_id', 'product_id', 'name', 'role', 'label', 'quantity', 'follows_main', 'default_on', 'unit', 'note']),
                 // A deleted child item reads as a typed line with its stored name and price.

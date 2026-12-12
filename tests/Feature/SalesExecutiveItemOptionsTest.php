@@ -1,11 +1,13 @@
 <?php
 
 use App\Models\AuditLog;
+use App\Models\Customer;
 use App\Models\Department;
 use App\Models\DepartmentMembership;
 use App\Models\FeatureEntitlement;
 use App\Models\Item;
 use App\Models\QuotationImage;
+use App\Models\QuotationItem;
 use App\Models\Role;
 use App\Models\User;
 use App\Support\Feature;
@@ -173,7 +175,7 @@ test('the SLTL sample files import with no problems', function () {
     Storage::fake(QuotationImage::DISK);
     [$department, $executive] = soSetup();
 
-    $folder = base_path('database/import-samples/sltl');
+    $folder = base_path('docs/import-samples/sltl');
     $pictures = collect(glob($folder.'/images/*.png'))
         ->map(fn (string $path): UploadedFile => new UploadedFile($path, basename($path), 'image/png', null, true))
         ->all();
@@ -195,6 +197,11 @@ test('the SLTL sample files import with no problems', function () {
 
     $futureX = $items->firstWhere('code', 'FUTURE-X');
     $power = $futureX->specRows->firstWhere('name', 'Laser power');
+    expect($power->option_prices)->toEqual([58000, 72000, 88000, 108000, 135000, 185000, 275000])
+        ->and($futureX->startingPrice())->toBe(58000.0)
+        ->and($items->firstWhere('code', 'NEO')->priceFor([['name' => 'Laser power', 'value' => '50'], ['name' => 'Stand', 'value' => 'With Table']]))->toBe(6650.0)
+        ->and($items->firstWhere('code', 'CARBON')->price)->toEqual(3200);
+
     expect($power->options)->toBe(['6', '8', '10', '12', '15', '20', '30'])
         ->and($futureX->specRows->where('follows', 'Laser power')->count())->toBe(7)
         ->and($futureX->specRows->firstWhere('name', 'Brand')->value)->toBe('SLTL');
@@ -234,4 +241,84 @@ test('deleting a whole category needs the password, removes only that category h
     // Undo brings every one back.
     $this->actingAs($executive)->post(route('sales-executive.items.undo-delete'), ['ids' => [$a->id, $b->id, $archived->id]])->assertSessionHasNoErrors();
     expect(Item::query()->where('department_id', $department->id)->where('category', 'Engraving')->count())->toBe(3);
+});
+
+test('choices carry prices: bad prices are refused and a fixed price item is priced from the choices on the server', function () {
+    [$department, $executive] = soSetup();
+
+    $rows = [
+        ['name' => 'Laser power', 'value' => '20', 'unit' => 'W', 'options' => '20 | 30 | 50', 'option_prices' => '4200 | 4900 | 6300', 'is_key' => true],
+        ['name' => 'Stand', 'value' => 'No table', 'options' => 'No table | Table', 'option_prices' => '0 | 350'],
+    ];
+
+    $this->actingAs($executive)->post(route('sales-executive.items.store'), [
+        'name' => 'Broken', 'spec_rows' => [['name' => 'Laser power', 'options' => '20 | 30', 'option_prices' => '1 | x']],
+    ])->assertSessionHasErrors('spec_rows.0');
+    $this->actingAs($executive)->post(route('sales-executive.items.store'), [
+        'name' => 'Short', 'spec_rows' => [['name' => 'Laser power', 'options' => '20 | 30', 'option_prices' => '1']],
+    ])->assertSessionHasErrors('spec_rows.0');
+
+    $this->actingAs($executive)->post(route('sales-executive.items.store'), [
+        'name' => 'Marker', 'code' => 'MK', 'price' => 100, 'spec_rows' => $rows,
+    ])->assertSessionHasNoErrors();
+    Item::query()->where('code', 'MK')->firstOrFail()->forceFill(['fixed_price' => true])->save();
+
+    $item = Item::query()->where('code', 'MK')->firstOrFail();
+    expect($item->specRows->firstWhere('name', 'Laser power')->option_prices)->toEqual([4200, 4900, 6300])
+        ->and($item->priceFor([['name' => 'Laser power', 'value' => '30'], ['name' => 'Stand', 'value' => 'Table']]))->toBe(5350.0)
+        ->and($item->priceFor([]))->toBe(100.0);
+
+    $payload = [
+        'title' => 'Priced', 'currency' => 'USD', 'issue_date' => now()->toDateString(), 'customer_id' => Customer::create(['department_id' => $department->id, 'name' => 'Buyer'])->id, 'assigned_to' => $executive->id,
+        'items' => [[
+            'line_type' => 'item', 'item_id' => $item->id, 'quantity' => 2, 'unit_price' => 1, 'tax_rate' => 0,
+            'spec_rows' => [['name' => 'Laser power', 'value' => '50', 'unit' => 'W'], ['name' => 'Stand', 'value' => 'Table']],
+        ]],
+    ];
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), $payload)->assertSessionHasNoErrors();
+
+    $line = QuotationItem::query()->where('item_id', $item->id)->firstOrFail();
+    expect((float) $line->unit_price)->toBe(6750.0)
+        ->and((float) $line->line_subtotal)->toBe(13500.0);
+});
+
+test('one ZIP with the CSV and its pictures imports the items with their pictures', function () {
+    Storage::fake(QuotationImage::DISK);
+    [$department, $executive] = soSetup();
+
+    $zip = base_path('docs/import-samples/sltl/sltl-laser-engraving-machines.zip');
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import'), [
+        'file' => new UploadedFile($zip, 'engraving.zip', 'application/zip', null, true),
+        'mode' => 'skip',
+    ])->assertOk()->assertJsonPath('created', 7)->assertJsonPath('errors', 0);
+
+    $items = Item::query()->get();
+    expect($items)->toHaveCount(7)->and($items->whereNull('image_id'))->toHaveCount(0);
+
+    $empty = tempnam(sys_get_temp_dir(), 'zip');
+    $archive = new ZipArchive;
+    $archive->open($empty, ZipArchive::OVERWRITE);
+    $archive->addFromString('notes.txt.bak', 'nothing here');
+    $archive->close();
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import'), [
+        'file' => new UploadedFile($empty, 'empty.zip', 'application/zip', null, true),
+        'mode' => 'skip',
+    ])->assertStatus(422)->assertJsonValidationErrors('file');
+});
+
+test('a spec is a price factor only when the imported prices are above zero', function () {
+    [$department, $executive] = soSetup();
+
+    $this->actingAs($executive)->post(route('sales-executive.items.store'), [
+        'name' => 'Flat', 'code' => 'FLAT', 'price' => 10, 'spec_rows' => [
+            ['name' => 'Colour', 'value' => 'Red', 'options' => 'Red | Blue', 'option_prices' => '0 | 0'],
+            ['name' => 'Size', 'value' => 'S', 'options' => 'S | L', 'option_prices' => '0 | 25'],
+        ],
+    ])->assertSessionHasNoErrors();
+
+    $item = Item::query()->where('code', 'FLAT')->firstOrFail();
+    expect($item->specRows->firstWhere('name', 'Colour')->option_prices)->toBeNull()
+        ->and($item->specRows->firstWhere('name', 'Size')->option_prices)->toEqual([0, 25])
+        ->and($item->hasOptionPrices())->toBeTrue()
+        ->and($item->startingPrice())->toBe(10.0);
 });

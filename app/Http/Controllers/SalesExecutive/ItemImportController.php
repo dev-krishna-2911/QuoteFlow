@@ -18,6 +18,8 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\File\UploadedFile as SymfonyUploadedFile;
+use ZipArchive;
 
 /**
  * Import items from Excel (P7.7): preview first, nothing saved; then Import.
@@ -30,6 +32,10 @@ class ItemImportController extends Controller
 
     public const MAX_PICTURES = 60;
 
+    private const MAX_ZIP_BYTES = 20 * 1024 * 1024;
+
+    private const MAX_ZIP_UNPACKED = 40 * 1024 * 1024;
+
     public function __construct(
         private readonly SalesExecutiveContext $context,
         private readonly ItemImporter $importer,
@@ -39,6 +45,7 @@ class ItemImportController extends Controller
     public function preview(Request $request): JsonResponse
     {
         $this->authorizeImport($request);
+        $this->unzip($request);
         [$records, $sheets, $mode] = $this->read($request);
         $department = $this->context->department($request);
 
@@ -52,6 +59,7 @@ class ItemImportController extends Controller
     public function store(Request $request): JsonResponse
     {
         $this->authorizeImport($request);
+        $this->unzip($request);
         [$records, $sheets, $mode] = $this->read($request);
         $department = $this->context->department($request);
         $user = $this->context->user($request);
@@ -150,6 +158,83 @@ class ItemImportController extends Controller
     private function canFixPrice(Request $request): bool
     {
         return $this->context->canApprove($this->context->user($request), $this->context->department($request));
+    }
+
+    /**
+     * One ZIP can carry the CSV or Excel file together with its pictures: the
+     * sheet and the pictures are taken out and handled as if they had been
+     * chosen one by one. Entries are read into memory by their file name only
+     * (never extracted by path), so a hostile path inside the ZIP does nothing.
+     */
+    private function unzip(Request $request): void
+    {
+        $upload = $request->files->get('file');
+        // A real request holds Symfony's class here; only $request->file() converts it.
+        if (! $upload instanceof SymfonyUploadedFile || mb_strtolower($upload->getClientOriginalExtension()) !== 'zip') {
+            return;
+        }
+
+        $fail = fn (string $message) => throw ValidationException::withMessages(['file' => $message]);
+
+        if (! class_exists(ZipArchive::class)) {
+            $fail('ZIP files cannot be read on this server. Choose the CSV or Excel file and the pictures separately.');
+        }
+        if ($upload->getSize() > self::MAX_ZIP_BYTES) {
+            $fail('A ZIP file can be at most 20 MB.');
+        }
+
+        $zip = new ZipArchive;
+        if ($zip->open((string) $upload->getRealPath()) !== true || $zip->numFiles > 300) {
+            $fail('This ZIP file could not be read, or holds too many files.');
+        }
+
+        $sheet = null;
+        $pictures = [];
+        $unpacked = 0;
+
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if ($stat === false || str_ends_with($stat['name'], '/') || str_contains($stat['name'], '__MACOSX')) {
+                continue;
+            }
+
+            $name = basename(str_replace('\\', '/', $stat['name']));
+            $extension = mb_strtolower(pathinfo($name, PATHINFO_EXTENSION));
+            $isSheet = in_array($extension, ['csv', 'xlsx', 'xlsm', 'txt'], true) && $sheet === null;
+            $isPicture = in_array($extension, ['png', 'gif', 'bmp'], true) && count($pictures) < self::MAX_PICTURES;
+
+            if (str_starts_with($name, '.') || (! $isSheet && ! $isPicture)) {
+                continue;
+            }
+
+            $limit = $isSheet ? self::MAX_EXCEL_BYTES : 4 * 1024 * 1024;
+            $unpacked += (int) $stat['size'];
+            if ($stat['size'] > $limit || $unpacked > self::MAX_ZIP_UNPACKED) {
+                $fail('"'.$name.'" in the ZIP is too large.');
+            }
+
+            $content = $zip->getFromIndex($i);
+            $path = tempnam(sys_get_temp_dir(), 'zip');
+            if ($content === false || $path === false || file_put_contents($path, $content) === false) {
+                continue;
+            }
+            register_shutdown_function(static fn (): bool => @unlink($path));
+
+            $file = new UploadedFile($path, $name, null, null, true);
+            if ($isSheet) {
+                $sheet = $file;
+            } else {
+                $pictures[] = $file;
+            }
+        }
+        $zip->close();
+
+        if ($sheet === null) {
+            $fail('The ZIP has no CSV or Excel file in it.');
+        }
+
+        $request->files->set('file', $sheet);
+        $request->files->set('pictures', $pictures);
     }
 
     /**

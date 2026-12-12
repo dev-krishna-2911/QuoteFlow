@@ -72,6 +72,7 @@ final class ItemImporter
         'value' => ['value'],
         'unit' => ['spec unit', 'parameter unit'],
         'options' => ['options', 'choices'],
+        'option_prices' => ['option prices', 'option price', 'price by option', 'prices by option'],
         'follows' => ['follows', 'linked to', 'follows spec'],
         'note' => ['spec note', 'note', 'notes', 'remarks'],
         'is_key' => ['key', 'key spec'],
@@ -88,6 +89,7 @@ final class ItemImporter
         'is_key' => ['key', 'key spec'],
         'is_printed' => ['print', 'printed', 'show on quotation'],
         'options' => ['options', 'choices'],
+        'option_prices' => ['option prices', 'option price', 'price by option', 'prices by option'],
         'follows' => ['follows', 'linked to', 'follows spec'],
     ];
 
@@ -342,6 +344,7 @@ final class ItemImporter
                     'unit' => $cells['unit'] ?? null,
                     'options' => $cells['options'] ?? null,
                     'follows' => $cells['follows'] ?? null,
+                    'option_prices' => $cells['option_prices'] ?? null,
                     'note' => $cells['note'] ?? null,
                     'is_key' => self::yes($cells['is_key'] ?? null, false),
                     'is_printed' => self::yes($cells['is_printed'] ?? null, true),
@@ -556,7 +559,7 @@ final class ItemImporter
 
         $itemColumns = array_values($itemAt);
         $items = [['row' => $records['items'][0]['row'], 'cells' => array_map(fn (int $i): ?string => $head[$i], $itemColumns)]];
-        $specs = [['row' => $records['items'][0]['row'], 'cells' => ['Item code', 'Section', 'Parameter', 'Value', 'Unit', 'Note', 'Key', 'Print', 'Options', 'Follows']]];
+        $specs = [['row' => $records['items'][0]['row'], 'cells' => ['Item code', 'Section', 'Parameter', 'Value', 'Unit', 'Note', 'Key', 'Print', 'Options', 'Follows', 'Option prices']]];
         $current = null;
 
         foreach (array_slice($records['items'], 1) as $record) {
@@ -586,6 +589,7 @@ final class ItemImporter
                 $at($specAt, 'is_printed'),
                 $at($specAt, 'options'),
                 $at($specAt, 'follows'),
+                $at($specAt, 'option_prices'),
             ]];
         }
 

@@ -455,6 +455,7 @@ class ItemController extends Controller
             'variant' => $item->family_id !== null && $item->family_id !== $item->id,
             'image_url' => $item->image_id === null ? null : route('sales-executive.quotation-images.show', $item->image_id),
             'key_specs' => $item->keySpecs(),
+            'price_from' => $item->startingPrice(),
             'specs_filled' => $filled,
             'specs_total' => $rows,
             'included' => $included,

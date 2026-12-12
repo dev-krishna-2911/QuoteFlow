@@ -197,7 +197,7 @@ export function ItemImportDialog({
                             <span>{file ? file.name : 'Choose a file'}</span>
                             <input
                                 type="file"
-                                accept=".xlsx,.xlsm,.csv"
+                                accept=".xlsx,.xlsm,.csv,.zip"
                                 className="sr-only"
                                 aria-label="Excel or CSV file"
                                 onChange={(event) => {
@@ -238,8 +238,10 @@ export function ItemImportDialog({
                         </a>
                     </div>
                     <p className="-mt-2 text-xs text-slate-500">
-                        Pictures are matched to the “Image” column by file name.
-                        Select all the picture files at once.
+                        Easiest: choose one ZIP file that holds the CSV or Excel
+                        file and its pictures. Or choose the file, then the
+                        pictures: they are matched to the “Image” column by file
+                        name (select them all at once).
                     </p>
 
                     <fieldset className="flex flex-col gap-2">

@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     fetchLibraryItem,
     lineFromItem,
+    pricedChoices,
+    setsPrice,
     type LibraryItem,
 } from '@/components/sales-executive/item-line';
 import {
@@ -12,6 +14,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 type Group = { name: string; count: number };
@@ -23,6 +26,7 @@ type Machine = {
     code: string | null;
     category: string | null;
     key_specs?: string;
+    price_from?: number | null;
     image_url?: string | null;
 };
 
@@ -93,7 +97,10 @@ export function LibraryItemPicker({
     const [extrasChosen, setExtrasChosen] = useState<boolean[]>([]);
     const [quantity, setQuantity] = useState('1');
     const [price, setPrice] = useState('');
+    // Once the price is typed by hand, the choices stop changing it.
+    const [priceTouched, setPriceTouched] = useState(false);
     const [specFilter, setSpecFilter] = useState('');
+    const [onlyPriced, setOnlyPriced] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
 
     const [find, setFind] = useState('');
@@ -202,7 +209,9 @@ export function LibraryItemPicker({
                 );
                 setQuantity('1');
                 setPrice(library.price > 0 ? String(library.price) : '');
+                setPriceTouched(false);
                 setSpecFilter('');
+                setOnlyPriced(false);
                 setItemState('idle');
             })
             .catch(() => {
@@ -221,7 +230,14 @@ export function LibraryItemPicker({
     const machineOptions: SelectOption[] = machines.map((machine) => ({
         value: String(machine.id),
         label: machine.name,
-        hint: [machine.code, group ? null : machine.category, machine.key_specs]
+        hint: [
+            machine.code,
+            group ? null : machine.category,
+            machine.key_specs,
+            machine.price_from
+                ? `from ${formatMoney(machine.price_from, currency)}`
+                : null,
+        ]
             .filter(Boolean)
             .join(' · '),
         image: machine.image_url,
@@ -242,6 +258,10 @@ export function LibraryItemPicker({
         const wanted = words(specFilter);
 
         return rows.filter(({ row, section, index }) => {
+            if (onlyPriced && !setsPrice(row.option_prices)) {
+                return false;
+            }
+
             if (wanted.length === 0) {
                 return true;
             }
@@ -251,7 +271,7 @@ export function LibraryItemPicker({
 
             return wanted.every((word) => text.includes(word));
         });
-    }, [rows, specFilter, values]);
+    }, [rows, specFilter, values, onlyPriced]);
 
     const sections = useMemo(() => {
         const out: { name: string; rows: typeof rows }[] = [];
@@ -268,6 +288,42 @@ export function LibraryItemPicker({
 
         return out;
     }, [visible]);
+
+    // Priced choices: the item's own price plus what each choice picked adds.
+    const choices = useMemo(
+        () => (item ? pricedChoices(item, values) : []),
+        [item, values],
+    );
+    const priced = (item?.spec_rows ?? []).some((row) =>
+        setsPrice(row.option_prices),
+    );
+    const optionTotal = choices.reduce((sum, entry) => sum + entry.amount, 0);
+    const autoPrice =
+        Math.round(((item?.price ?? 0) + optionTotal) * 100) / 100;
+
+    useEffect(() => {
+        if (priced && !priceTouched) {
+            setPrice(autoPrice > 0 ? String(autoPrice) : '');
+        }
+    }, [priced, priceTouched, autoPrice]);
+
+    // The specs whose choices carry a price, and where each one sits in the list.
+    const factors = rows.filter(({ row }) => setsPrice(row.option_prices));
+
+    const goToSpec = (index: number) => {
+        setOnlyPriced(false);
+        setSpecFilter('');
+        window.setTimeout(() => {
+            const row = document.getElementById(`pick-spec-${index}`);
+
+            row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            row?.classList.add('ring-2', 'ring-blue-400');
+            window.setTimeout(
+                () => row?.classList.remove('ring-2', 'ring-blue-400'),
+                1600,
+            );
+        }, 60);
+    };
 
     const optional = (item?.sub_products ?? []).filter(
         (sub) => sub.role === 'optional',
@@ -313,6 +369,7 @@ export function LibraryItemPicker({
 
         setValues(item.spec_rows.map((row) => row.value ?? ''));
         setShown(item.spec_rows.map((row) => row.is_printed));
+        setPriceTouched(false);
     };
 
     const pickFound = (machine: Machine) => {
@@ -624,18 +681,53 @@ export function LibraryItemPicker({
                                     value={price}
                                     placeholder="Enter price"
                                     aria-invalid={!priceOk}
-                                    onChange={(event) =>
+                                    onChange={(event) => {
+                                        setPriceTouched(true);
                                         setPrice(
                                             event.target.value.replace(
                                                 /[^\d.]/g,
                                                 '',
                                             ),
-                                        )
-                                    }
+                                        );
+                                    }}
                                 />
+                                {priced &&
+                                priceTouched &&
+                                priceNumber !== autoPrice ? (
+                                    <button
+                                        type="button"
+                                        className="text-left text-xs font-medium text-blue-700 hover:underline"
+                                        onClick={() => setPriceTouched(false)}
+                                    >
+                                        Use the option price (
+                                        {formatMoney(autoPrice, currency)})
+                                    </button>
+                                ) : null}
                             </div>
                         </div>
                     </div>
+
+                    {factors.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-sm text-slate-800">
+                            <span className="font-semibold text-blue-800">
+                                The price depends on:
+                            </span>
+                            {factors.map(({ row, index }) => (
+                                <button
+                                    key={index}
+                                    type="button"
+                                    title="Go to this specification"
+                                    className="rounded-full border border-blue-300 bg-white px-2.5 py-0.5 text-xs font-medium text-blue-800 hover:bg-blue-100"
+                                    onClick={() => goToSpec(index)}
+                                >
+                                    {row.name}
+                                </button>
+                            ))}
+                            <span className="text-xs text-slate-500">
+                                Change these to change the price.
+                            </span>
+                        </div>
+                    ) : null}
 
                     <div className="flex flex-wrap items-center gap-2">
                         <div className="relative min-w-52 flex-1">
@@ -650,6 +742,24 @@ export function LibraryItemPicker({
                                 }
                             />
                         </div>
+                        {factors.length > 0 ? (
+                            <Button
+                                type="button"
+                                variant={onlyPriced ? 'default' : 'outline'}
+                                size="sm"
+                                className={
+                                    onlyPriced
+                                        ? 'bg-blue-600 text-white hover:bg-blue-700'
+                                        : 'border-blue-300 text-blue-800'
+                                }
+                                aria-pressed={onlyPriced}
+                                onClick={() => setOnlyPriced(!onlyPriced)}
+                            >
+                                {onlyPriced
+                                    ? 'Showing price factors'
+                                    : 'Price factors only'}
+                            </Button>
+                        ) : null}
                         <Button
                             type="button"
                             variant="outline"
@@ -688,6 +798,62 @@ export function LibraryItemPicker({
                             Reset
                         </Button>
                     </div>
+
+                    {priced ? (
+                        <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-sm text-slate-800">
+                            <p className="text-xs font-semibold tracking-wide text-blue-800 uppercase">
+                                How the price is made
+                            </p>
+                            <ul className="mt-1 flex flex-col gap-0.5">
+                                {item.price > 0 ? (
+                                    <li className="flex justify-between gap-3">
+                                        <span>Base price</span>
+                                        <span>
+                                            {formatMoney(item.price, currency)}
+                                        </span>
+                                    </li>
+                                ) : null}
+                                {choices.map((entry) => (
+                                    <li
+                                        key={entry.name}
+                                        className="flex justify-between gap-3"
+                                    >
+                                        <span>
+                                            {entry.name}: {entry.choice}
+                                        </span>
+                                        <span>
+                                            {formatMoney(
+                                                entry.amount,
+                                                currency,
+                                            )}
+                                        </span>
+                                    </li>
+                                ))}
+                                <li className="flex justify-between gap-3 border-t border-blue-200 pt-1 font-semibold">
+                                    <span>Unit price</span>
+                                    <span>
+                                        {formatMoney(autoPrice, currency)}
+                                    </span>
+                                </li>
+                                {quantityOk && quantityNumber > 1 ? (
+                                    <li className="flex justify-between gap-3 text-slate-600">
+                                        <span>× {quantityNumber}</span>
+                                        <span>
+                                            {formatMoney(
+                                                (priceNumber ?? autoPrice) *
+                                                    quantityNumber,
+                                                currency,
+                                            )}
+                                        </span>
+                                    </li>
+                                ) : null}
+                            </ul>
+                            <p className="mt-1 text-xs text-slate-500">
+                                Pick another option and the unit price changes
+                                with it. Type a price yourself to override it.
+                            </p>
+                        </div>
+                    ) : null}
 
                     <p className="text-xs text-slate-500">
                         {shownCount} of {item.spec_rows.length} specifications
@@ -749,10 +915,15 @@ export function LibraryItemPicker({
                                         return (
                                             <div
                                                 key={index}
+                                                id={`pick-spec-${index}`}
                                                 className={cn(
-                                                    'grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 border-t border-slate-100 px-3 py-2 sm:grid-cols-[auto_minmax(0,1fr)_minmax(0,1.2fr)]',
+                                                    'grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 border-t border-slate-100 px-3 py-2 transition-shadow sm:grid-cols-[auto_minmax(0,1fr)_minmax(0,1.2fr)]',
                                                     !shown[index] &&
                                                         'bg-slate-50/60',
+                                                    setsPrice(
+                                                        row.option_prices,
+                                                    ) &&
+                                                        'border-l-4 border-l-blue-400 bg-blue-50/40',
                                                 )}
                                             >
                                                 <Checkbox
@@ -778,6 +949,13 @@ export function LibraryItemPicker({
                                                     <span className="break-words">
                                                         {row.name}
                                                     </span>
+                                                    {setsPrice(
+                                                        row.option_prices,
+                                                    ) ? (
+                                                        <span className="ml-2 inline-block rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
+                                                            Sets price
+                                                        </span>
+                                                    ) : null}
                                                     {linked ? (
                                                         <span className="block text-xs text-slate-500">
                                                             goes with{' '}
@@ -811,7 +989,15 @@ export function LibraryItemPicker({
                                                                         option,
                                                                         row.unit,
                                                                     ),
-                                                                    hint: `Option ${position + 1} of ${options.length}`,
+                                                                    hint:
+                                                                        (row
+                                                                            .option_prices?.[
+                                                                            position
+                                                                        ] ??
+                                                                            0) >
+                                                                        0
+                                                                            ? `+${formatMoney(row.option_prices?.[position] ?? 0, currency)}`
+                                                                            : `Option ${position + 1} of ${options.length}`,
                                                                 }),
                                                             )}
                                                             onChange={(next) =>
