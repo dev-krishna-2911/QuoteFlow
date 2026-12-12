@@ -56,6 +56,62 @@ export async function uploadQuotationPicture(
     return uploadCanvas(canvas, 'photo');
 }
 
+/**
+ * A photo as a PNG file for an import: opened in the browser (JPEG, PNG,
+ * WebP, GIF...), shrunk to 800 px, named as the original with a .png
+ * ending. A PNG that is already small enough is sent as it is.
+ */
+export async function pictureAsPngFile(file: File): Promise<File> {
+    if (!file.type.startsWith('image/')) {
+        throw new Error(`${file.name} is not a picture.`);
+    }
+
+    if (file.size > PICTURE_MAX_SOURCE_BYTES) {
+        throw new Error(`${file.name} is larger than 15 MB.`);
+    }
+
+    let bitmap: ImageBitmap;
+
+    try {
+        bitmap = await createImageBitmap(file);
+    } catch {
+        throw new Error(`${file.name} could not be opened as a picture.`);
+    }
+
+    if (
+        file.type === 'image/png' &&
+        Math.max(bitmap.width, bitmap.height) <= PICTURE_MAX_SIDE
+    ) {
+        bitmap.close();
+
+        return file;
+    }
+
+    const scale = Math.min(
+        1,
+        PICTURE_MAX_SIDE / Math.max(bitmap.width, bitmap.height),
+    );
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas
+        .getContext('2d')
+        ?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/png'),
+    );
+
+    if (!blob) {
+        throw new Error(`${file.name} could not be converted.`);
+    }
+
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.png', {
+        type: 'image/png',
+    });
+}
+
 /** Longest side of a letterhead page picture: A4 height at 150 dpi. */
 export const DESIGN_PAGE_MAX_SIDE = 1754;
 

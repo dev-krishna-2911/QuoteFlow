@@ -51,6 +51,10 @@ type SpecRow = {
     name: string;
     value: string;
     unit: string;
+    /** The choices, as typed: "6 | 8 | 10". */
+    options: string;
+    /** The spec whose choice this one goes along with. */
+    follows: string;
     note: string;
     is_key: boolean;
     is_printed: boolean;
@@ -97,6 +101,8 @@ type ItemPayload = {
         name: string;
         value: string | null;
         unit: string | null;
+        options?: string[] | null;
+        follows?: string | null;
         note: string | null;
         is_key: boolean;
         is_printed: boolean;
@@ -173,6 +179,8 @@ const blankRow = (section = ''): SpecRow => ({
     name: '',
     value: '',
     unit: '',
+    options: '',
+    follows: '',
     note: '',
     is_key: false,
     is_printed: true,
@@ -192,6 +200,8 @@ const toRows = (rows: ItemPayload['spec_rows']): SpecRow[] =>
         name: row.name,
         value: row.value ?? '',
         unit: row.unit ?? '',
+        options: (row.options ?? []).join(' | '),
+        follows: row.follows ?? '',
         note: row.note ?? '',
         is_key: row.is_key,
         is_printed: row.is_printed,
@@ -485,6 +495,8 @@ export default function ItemEdit({
                 name: row.name || null,
                 value: row.value || null,
                 unit: row.unit || null,
+                options: row.options.trim() || null,
+                follows: row.options.trim() ? row.follows || null : null,
                 note: row.note || null,
                 is_key: row.is_key,
                 is_printed: row.is_printed,
@@ -1151,6 +1163,15 @@ function SpecsTab({
     const tableRef = useRef<HTMLTableSectionElement>(null);
 
     const keyCount = rows.filter((row) => row.is_key).length;
+    // Rows with choices that do not themselves follow another row: a row can go along with these.
+    const drivers = rows
+        .filter(
+            (row) =>
+                row.name.trim() !== '' &&
+                row.options.includes('|') &&
+                row.follows === '',
+        )
+        .map((row) => row.name.trim());
     const setRow = (index: number, patch: Partial<SpecRow>) =>
         setRows(
             rows.map((row, i) => (i === index ? { ...row, ...patch } : row)),
@@ -1265,13 +1286,14 @@ function SpecsTab({
             </p>
 
             <div className="overflow-x-auto rounded-xl border border-slate-200">
-                <table className="w-full min-w-[900px] text-sm">
+                <table className="w-full min-w-[1100px] text-sm">
                     <thead className="bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase">
                         <tr>
                             <th className="px-2 py-2">Section</th>
                             <th className="px-2 py-2">Parameter</th>
                             <th className="px-2 py-2">Value</th>
                             <th className="px-2 py-2">Unit</th>
+                            <th className="px-2 py-2">Choices</th>
                             <th className="px-2 py-2">Note</th>
                             <th className="px-2 py-2 text-center">Key</th>
                             <th className="px-2 py-2 text-center">Print</th>
@@ -1378,6 +1400,55 @@ function SpecsTab({
                                                 })
                                             }
                                         />
+                                    </td>
+                                    <td className="w-48 px-2 py-1">
+                                        <Input
+                                            aria-label={`Choices of row ${index + 1}`}
+                                            placeholder="6 | 8 | 10"
+                                            value={row.options}
+                                            onChange={(event) =>
+                                                setRow(index, {
+                                                    options: event.target.value,
+                                                })
+                                            }
+                                        />
+                                        {row.options.includes('|') &&
+                                            drivers.some(
+                                                (driver) =>
+                                                    driver !== row.name.trim(),
+                                            ) && (
+                                                <select
+                                                    aria-label={`Row ${index + 1} goes along with`}
+                                                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-1 py-1 text-xs text-slate-700"
+                                                    value={row.follows}
+                                                    onChange={(event) =>
+                                                        setRow(index, {
+                                                            follows:
+                                                                event.target
+                                                                    .value,
+                                                        })
+                                                    }
+                                                >
+                                                    <option value="">
+                                                        Chosen on its own
+                                                    </option>
+                                                    {drivers
+                                                        .filter(
+                                                            (driver) =>
+                                                                driver !==
+                                                                row.name.trim(),
+                                                        )
+                                                        .map((driver) => (
+                                                            <option
+                                                                key={driver}
+                                                                value={driver}
+                                                            >
+                                                                Goes with{' '}
+                                                                {driver}
+                                                            </option>
+                                                        ))}
+                                                </select>
+                                            )}
                                     </td>
                                     <td className="w-40 px-2 py-1">
                                         <Input

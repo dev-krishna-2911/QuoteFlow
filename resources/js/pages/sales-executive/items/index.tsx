@@ -84,6 +84,7 @@ export default function ItemsIndex({
     total,
     templatesCount,
     categories,
+    categoryCounts,
     types,
     filters,
     specFilters,
@@ -93,6 +94,8 @@ export default function ItemsIndex({
     total: number;
     templatesCount: number;
     categories: string[];
+    /** Items per category (archived ones too), for the delete-category check. */
+    categoryCounts: Record<string, number>;
     types: Record<string, string>;
     filters: Filters;
     specFilters: string[];
@@ -102,6 +105,10 @@ export default function ItemsIndex({
     const [confirm, setConfirm] = useState<ItemRow[] | null>(null);
     const [deleted, setDeleted] = useState<number[]>([]);
     const [busy, setBusy] = useState(false);
+    // Delete a whole category: asks for the user's password.
+    const [categoryDelete, setCategoryDelete] = useState<string | null>(null);
+    const [password, setPassword] = useState('');
+    const [passwordError, setPasswordError] = useState<string | null>(null);
     const [importing, setImporting] = useState(false);
 
     useEffect(() => {
@@ -152,6 +159,36 @@ export default function ItemsIndex({
                     setBusy(false);
                     setConfirm(null);
                 },
+            },
+        );
+    };
+
+    const closeCategoryDelete = () => {
+        setCategoryDelete(null);
+        setPassword('');
+        setPasswordError(null);
+    };
+
+    const removeCategory = () => {
+        if (categoryDelete === null || password === '') {
+            return;
+        }
+
+        setBusy(true);
+        setPasswordError(null);
+        router.post(
+            `${BASE}/delete-category`,
+            { category: categoryDelete, password },
+            {
+                preserveScroll: true,
+                onSuccess: closeCategoryDelete,
+                onError: (errors) =>
+                    setPasswordError(
+                        errors.password ??
+                            errors.category ??
+                            'The category could not be deleted.',
+                    ),
+                onFinish: () => setBusy(false),
             },
         );
     };
@@ -295,6 +332,23 @@ export default function ItemsIndex({
                                     ))}
                                 </SelectContent>
                             </Select>
+                            {abilities.manage &&
+                            filters.category !== '' &&
+                            (categoryCounts[filters.category] ?? 0) > 0 ? (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="icon"
+                                    className="h-10 w-10 shrink-0 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                                    aria-label={`Delete the category ${filters.category}`}
+                                    title={`Delete the category “${filters.category}” and all its items`}
+                                    onClick={() =>
+                                        setCategoryDelete(filters.category)
+                                    }
+                                >
+                                    <Trash2 className="size-4" />
+                                </Button>
+                            ) : null}
                             <Select
                                 value={filters.type || 'all'}
                                 onValueChange={(value) =>
@@ -502,6 +556,82 @@ export default function ItemsIndex({
                             {busy ? 'Deleting…' : 'Delete'}
                         </Button>
                     </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog
+                open={categoryDelete !== null}
+                onOpenChange={(open) => !open && closeCategoryDelete()}
+            >
+                <DialogContent className="rounded-2xl border-slate-200 bg-white text-slate-900">
+                    <form
+                        className="flex flex-col gap-4"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            removeCategory();
+                        }}
+                    >
+                        <DialogHeader>
+                            <DialogTitle>
+                                Delete the category “{categoryDelete}”?
+                            </DialogTitle>
+                            <DialogDescription className="text-slate-600">
+                                This deletes all{' '}
+                                {categoryDelete
+                                    ? (categoryCounts[categoryDelete] ?? 0)
+                                    : 0}{' '}
+                                items in it, including archived ones. Quotations
+                                already made keep their copy. You can undo this
+                                straight after.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <div className="flex flex-col gap-1.5">
+                            <label
+                                htmlFor="category-delete-password"
+                                className="text-sm font-medium text-slate-800"
+                            >
+                                Enter your password to confirm
+                            </label>
+                            <Input
+                                id="category-delete-password"
+                                type="password"
+                                autoComplete="current-password"
+                                autoFocus
+                                value={password}
+                                aria-invalid={passwordError !== null}
+                                className="h-10 border-slate-300"
+                                onChange={(event) => {
+                                    setPassword(event.target.value);
+                                    setPasswordError(null);
+                                }}
+                            />
+                            {passwordError ? (
+                                <p
+                                    role="alert"
+                                    className="text-sm text-red-600"
+                                >
+                                    {passwordError}
+                                </p>
+                            ) : null}
+                        </div>
+                        <DialogFooter>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                className="border-slate-300"
+                                onClick={closeCategoryDelete}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                type="submit"
+                                className="bg-red-600 hover:bg-red-700"
+                                disabled={busy || password === ''}
+                            >
+                                {busy ? 'Deleting…' : 'Delete category'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
                 </DialogContent>
             </Dialog>
         </>

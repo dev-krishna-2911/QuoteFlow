@@ -52,6 +52,17 @@ class SalesExecutiveContext
             ->orderBy('id')
             ->first();
 
+        // A Department Admin works the Manage Quotations section of their own department.
+        if (! $membership instanceof DepartmentMembership && $user->hasDepartmentAdminRole()) {
+            $membership = $user->memberships()
+                ->where('status', DepartmentMembership::STATUS_ACTIVE)
+                ->whereHas('role', fn ($query) => $query->where('slug', Role::DEPARTMENT_ADMIN))
+                ->whereHas('department', fn ($query) => $query->where('status', Department::STATUS_ACTIVE))
+                ->with(['department', 'role'])
+                ->orderBy('id')
+                ->first();
+        }
+
         if (! $membership instanceof DepartmentMembership || ! $membership->department instanceof Department) {
             abort(403, 'An active Sales Executive membership in an active department is required.');
         }

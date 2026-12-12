@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { useInitials } from '@/hooks/use-initials';
+import DepartmentAdminLayout from '@/layouts/department-admin/department-admin-layout';
 import { cn } from '@/lib/utils';
 import type { User } from '@/types';
 
@@ -182,11 +183,25 @@ function isActive(path: string, href: string): boolean {
 }
 
 /** Shared layout for the Sales Executive module. Saved QuoteFlow theme. */
+/** A Department Admin sees the same pages inside their own sidebar. */
 export default function SalesExecutiveLayout({
     children,
 }: {
     children: React.ReactNode;
 }) {
+    const { props } = usePage();
+
+    if (
+        (props as { salesWorkspace?: string }).salesWorkspace ===
+        'department_admin'
+    ) {
+        return <DepartmentAdminLayout>{children}</DepartmentAdminLayout>;
+    }
+
+    return <SalesExecutiveShell>{children}</SalesExecutiveShell>;
+}
+
+function SalesExecutiveShell({ children }: { children: React.ReactNode }) {
     const [mobileOpen, setMobileOpen] = useState(false);
     const { url, props } = usePage();
     const user = props.auth?.user as User | null;

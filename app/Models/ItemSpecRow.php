@@ -14,18 +14,20 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $name
  * @property string|null $value
  * @property string|null $unit
+ * @property list<string>|null $options
+ * @property string|null $follows
  * @property string|null $note
  * @property bool $is_key
  * @property bool $is_printed
  * @property int $sort_order
  */
-#[Fillable(['item_id', 'section', 'name', 'value', 'unit', 'note', 'is_key', 'is_printed', 'sort_order'])]
+#[Fillable(['item_id', 'section', 'name', 'value', 'unit', 'options', 'follows', 'note', 'is_key', 'is_printed', 'sort_order'])]
 class ItemSpecRow extends Model
 {
     public $timestamps = false;
 
     protected function casts(): array
     {
-        return ['is_key' => 'boolean', 'is_printed' => 'boolean'];
+        return ['is_key' => 'boolean', 'is_printed' => 'boolean', 'options' => 'array'];
     }
 }

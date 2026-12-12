@@ -7,12 +7,20 @@ use App\Models\Item;
 use App\Models\ItemSubProduct;
 use App\Models\Product;
 use App\Models\User;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
  * Import items from Excel (P7.7, add item.md 8.8): an Items sheet, and
- * optionally Specs and Sub-products sheets. A CSV is read as Items only.
+ * optionally Specs and Sub-products sheets. A CSV is read as Items only,
+ * unless it uses the one-file layout: an Items sheet that also has a
+ * "Parameter" column is read as one row per specification, with the item's
+ * own columns filled on its first row only (see flatten()).
+ *
+ * Pictures: an "Image" column names a picture file chosen together with the
+ * file. A spec can offer choices ("Options", split by |) and can "Follow"
+ * another spec's choice (one value per choice, in the same order).
  *
  * - plan() reads and checks everything and saves nothing (the preview).
  * - import() runs the same plan and saves the rows without problems.
@@ -54,6 +62,20 @@ final class ItemImporter
         'keywords' => ['keywords', 'search words', 'tags'],
         'fixed_price' => ['fixed price', 'fixed'],
         'max_discount_percent' => ['max discount', 'maximum discount', 'max disc'],
+        'image' => ['image', 'picture', 'photo', 'image file', 'picture file', 'image name'],
+    ];
+
+    /** Headings that only a specification column can have (the one-file layout). */
+    private const FLAT_SPEC_HEADINGS = [
+        'section' => ['section'],
+        'name' => ['parameter', 'spec', 'specification', 'spec name'],
+        'value' => ['value'],
+        'unit' => ['spec unit', 'parameter unit'],
+        'options' => ['options', 'choices'],
+        'follows' => ['follows', 'linked to', 'follows spec'],
+        'note' => ['spec note', 'note', 'notes', 'remarks'],
+        'is_key' => ['key', 'key spec'],
+        'is_printed' => ['print', 'printed', 'show on quotation'],
     ];
 
     private const SPEC_HEADINGS = [
@@ -61,10 +83,12 @@ final class ItemImporter
         'section' => ['section', 'group'],
         'name' => ['parameter', 'spec', 'specification', 'name'],
         'value' => ['value'],
-        'unit' => ['unit'],
+        'unit' => ['unit', 'spec unit'],
         'note' => ['note', 'notes', 'remarks'],
         'is_key' => ['key', 'key spec'],
         'is_printed' => ['print', 'printed', 'show on quotation'],
+        'options' => ['options', 'choices'],
+        'follows' => ['follows', 'linked to', 'follows spec'],
     ];
 
     private const SUB_HEADINGS = [
@@ -114,11 +138,12 @@ final class ItemImporter
 
     /**
      * @param  array{items: Records, specs: Records, subs: Records}  $records
+     * @param  array<string, UploadedFile>  $pictures  Chosen picture files by lower-case file name.
      * @return array{rows: list<PlanRow>, problems: list<string>, counts: array{new: int, update: int, skip: int, error: int}, truncated: bool}
      */
-    public function plan(Department $department, array $records, string $mode, bool $canFixPrice): array
+    public function plan(Department $department, array $records, string $mode, bool $canFixPrice, array $pictures = []): array
     {
-        $plan = $this->build($department, $records, $mode, $canFixPrice);
+        $plan = $this->build($department, $records, $mode, $canFixPrice, $pictures);
 
         return [
             'rows' => array_values(array_map(fn (ItemImportEntry $entry): array => $entry->toArray(), $plan['entries'])),
@@ -132,13 +157,17 @@ final class ItemImporter
      * Saves every row without problems, in one transaction.
      *
      * @param  array{items: Records, specs: Records, subs: Records}  $records
+     * @param  array<string, UploadedFile>  $pictures  Chosen picture files by lower-case file name.
      * @return array{created: list<Item>, updated: list<Item>, skipped: int, errors: int}
      */
-    public function import(Department $department, User $user, array $records, string $mode, bool $canFixPrice): array
+    public function import(Department $department, User $user, array $records, string $mode, bool $canFixPrice, array $pictures = []): array
     {
-        $plan = $this->build($department, $records, $mode, $canFixPrice);
+        $plan = $this->build($department, $records, $mode, $canFixPrice, $pictures);
+        $store = app(QuotationImageStore::class);
+        /** @var array<string, int> $stored one stored picture per file name */
+        $stored = [];
 
-        return DB::transaction(function () use ($plan, $department, $user, $canFixPrice): array {
+        return DB::transaction(function () use ($plan, $department, $user, $canFixPrice, $pictures, $store, &$stored): array {
             $saving = array_filter($plan['entries'], fn (ItemImportEntry $entry): bool => in_array($entry->status, ['new', 'update'], true));
             $created = [];
             $updated = [];
@@ -155,6 +184,19 @@ final class ItemImporter
 
             if (Item::query()->where('department_id', $department->id)->count() + $plan['counts']['new'] > Item::MAX_ITEMS) {
                 throw ValidationException::withMessages(['file' => 'Your department can keep at most '.Item::MAX_ITEMS.' items.']);
+            }
+
+            // A chosen picture is stored once and set on the item(s) naming it.
+            foreach ($saving as $entry) {
+                if ($entry->imageName === null) {
+                    continue;
+                }
+
+                $file = self::picture($pictures, $entry->imageName);
+                if ($file instanceof UploadedFile) {
+                    $stored[mb_strtolower($entry->imageName)] ??= $store->store($file, $department, $user)->id;
+                    $entry->input['image_id'] = $stored[mb_strtolower($entry->imageName)];
+                }
             }
 
             // Pass 1: every new item, without sub-products that are other new
@@ -204,11 +246,13 @@ final class ItemImporter
 
     /**
      * @param  array{items: Records, specs: Records, subs: Records}  $records
+     * @param  array<string, UploadedFile>  $pictures
      * @return array{entries: array<string, ItemImportEntry>, problems: list<string>, counts: array{new: int, update: int, skip: int, error: int}, truncated: bool}
      */
-    private function build(Department $department, array $records, string $mode, bool $canFixPrice): array
+    private function build(Department $department, array $records, string $mode, bool $canFixPrice, array $pictures = []): array
     {
         $problems = [];
+        $records = $this->flatten($records) ?? $records;
         [$itemFields, $itemRows] = $this->table($records['items'], self::ITEM_HEADINGS);
 
         if ($itemFields === null || ! in_array('name', $itemFields, true)) {
@@ -257,6 +301,10 @@ final class ItemImporter
             [$input, $numberProblems] = $this->itemInput($cells, $existing);
 
             $entry = new ItemImportEntry($key, $record['row'], $name ?? '(no name)', $code, $input, $existing);
+            $entry->imageName = $cells['image'] ?? null;
+            if ($entry->imageName !== null && self::picture($pictures, $entry->imageName) === null) {
+                $problems[] = 'Row '.$record['row'].': the picture "'.$entry->imageName.'" was not chosen, so "'.($name ?? '(no name)').'" imports without it.';
+            }
             $entry->reasons = [...$reasons, ...$numberProblems];
             $entry->status = $existing === null ? 'new' : ($mode === self::MODE_UPDATE ? 'update' : 'skip');
             $entries[$key] = $entry;
@@ -292,6 +340,8 @@ final class ItemImporter
                     'name' => $cells['name'] ?? null,
                     'value' => $cells['value'] ?? null,
                     'unit' => $cells['unit'] ?? null,
+                    'options' => $cells['options'] ?? null,
+                    'follows' => $cells['follows'] ?? null,
                     'note' => $cells['note'] ?? null,
                     'is_key' => self::yes($cells['is_key'] ?? null, false),
                     'is_printed' => self::yes($cells['is_printed'] ?? null, true),
@@ -464,6 +514,85 @@ final class ItemImporter
     }
 
     /**
+     * The one-file layout: an Items sheet that also has a "Parameter" column
+     * holds one row per specification. The item's own columns are filled on
+     * its first row; rows with no item name belong to the item above. Returns
+     * Items and Specs records in the two-sheet shape, or null for a normal sheet.
+     *
+     * @param  array{items: Records, specs: Records, subs: Records}  $records
+     * @return array{items: Records, specs: Records, subs: Records}|null
+     */
+    private function flatten(array $records): ?array
+    {
+        $head = $records['items'][0]['cells'] ?? null;
+        if ($head === null) {
+            return null;
+        }
+
+        // Which column is which: specification headings first, then item headings.
+        $specAt = [];
+        $itemAt = [];
+        foreach ($head as $index => $heading) {
+            $key = self::key($heading);
+            foreach (self::FLAT_SPEC_HEADINGS as $field => $aliases) {
+                if (! isset($specAt[$field]) && in_array($key, $aliases, true)) {
+                    $specAt[$field] = $index;
+
+                    continue 2;
+                }
+            }
+            foreach (self::ITEM_HEADINGS as $field => $aliases) {
+                if (! isset($itemAt[$field]) && in_array($key, $aliases, true)) {
+                    $itemAt[$field] = $index;
+
+                    continue 2;
+                }
+            }
+        }
+
+        if (! isset($specAt['name'], $itemAt['name'])) {
+            return null;
+        }
+
+        $itemColumns = array_values($itemAt);
+        $items = [['row' => $records['items'][0]['row'], 'cells' => array_map(fn (int $i): ?string => $head[$i], $itemColumns)]];
+        $specs = [['row' => $records['items'][0]['row'], 'cells' => ['Item code', 'Section', 'Parameter', 'Value', 'Unit', 'Note', 'Key', 'Print', 'Options', 'Follows']]];
+        $current = null;
+
+        foreach (array_slice($records['items'], 1) as $record) {
+            $cells = $record['cells'];
+            $at = fn (array $columns, string $field): ?string => isset($columns[$field]) ? trim((string) ($cells[$columns[$field]] ?? '')) : null;
+
+            $name = $at($itemAt, 'name');
+            if ($name !== null && $name !== '') {
+                $code = $at($itemAt, 'code');
+                $current = $code !== null && $code !== '' ? $code : $name;
+                $items[] = ['row' => $record['row'], 'cells' => array_map(fn (int $i): ?string => $cells[$i] ?? null, $itemColumns)];
+            }
+
+            $parameter = $at($specAt, 'name');
+            if ($current === null || $parameter === null || $parameter === '') {
+                continue;
+            }
+
+            $specs[] = ['row' => $record['row'], 'cells' => [
+                $current,
+                $at($specAt, 'section'),
+                $parameter,
+                $at($specAt, 'value'),
+                $at($specAt, 'unit'),
+                $at($specAt, 'note'),
+                $at($specAt, 'is_key'),
+                $at($specAt, 'is_printed'),
+                $at($specAt, 'options'),
+                $at($specAt, 'follows'),
+            ]];
+        }
+
+        return ['items' => $items, 'specs' => $specs, 'subs' => $records['subs']];
+    }
+
+    /**
      * A sheet as rows of field => text, after its heading row.
      *
      * @param  Records  $records
@@ -606,6 +735,19 @@ final class ItemImporter
         }
 
         return $pairs;
+    }
+
+    /**
+     * The chosen picture for a name in the sheet: the same file name, else
+     * the same name without its extension (the browser re-saves a JPEG as PNG).
+     *
+     * @param  array<string, UploadedFile>  $pictures
+     */
+    private static function picture(array $pictures, string $name): ?UploadedFile
+    {
+        $name = mb_strtolower(trim($name));
+
+        return $pictures[$name] ?? $pictures[pathinfo($name, PATHINFO_FILENAME)] ?? null;
     }
 
     private static function key(?string $text): string

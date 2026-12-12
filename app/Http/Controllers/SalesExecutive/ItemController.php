@@ -73,6 +73,7 @@ class ItemController extends Controller
             'total' => Item::query()->where('department_id', $department->id)->whereNull('archived_at')->count(),
             'templatesCount' => SpecTemplate::query()->where('department_id', $department->id)->count(),
             'categories' => $this->categories($department),
+            'categoryCounts' => Item::query()->where('department_id', $department->id)->whereNotNull('category')->selectRaw('category, count(*) as total')->groupBy('category')->pluck('total', 'category')->map(fn ($total): int => (int) $total)->all(),
             'types' => Item::TYPES,
             'filters' => ['search' => $search, 'category' => $category, 'type' => $type, 'archived' => $archived, 'incomplete' => $incomplete],
             'specFilters' => array_column($parsed['filters'], 'label'),
@@ -226,6 +227,50 @@ class ItemController extends Controller
         return back();
     }
 
+    /**
+     * Delete a whole category: every item in it, archived ones too. Deleting
+     * this much at once asks for the user's own password. Items are only
+     * marked deleted, so Undo brings them all back; spec templates that use
+     * the category name are left alone.
+     */
+    public function destroyCategory(Request $request): RedirectResponse
+    {
+        $this->authorizeManage($request);
+        $department = $this->context->department($request);
+
+        $validated = $request->validate([
+            'category' => ['required', 'string', 'max:80'],
+            'password' => ['required', 'string', 'current_password'],
+        ], [
+            'password.required' => 'Enter your password to delete a category.',
+            'password.current_password' => 'That password is not correct.',
+        ]);
+
+        $items = Item::query()
+            ->where('department_id', $department->id)
+            ->where('category', $validated['category'])
+            ->get(['id', 'name', 'department_id']);
+
+        if ($items->isEmpty()) {
+            throw ValidationException::withMessages(['category' => 'There are no items in this category.']);
+        }
+
+        DB::transaction(function () use ($items): void {
+            Item::query()->whereKey($items->modelKeys())->update(['deleted_at' => now()]);
+        });
+
+        $this->audit($request, 'item.category_deleted', null, [
+            'category' => $validated['category'],
+            'item_ids' => $items->modelKeys(),
+            'count' => $items->count(),
+        ]);
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Category "'.$validated['category'].'" deleted with its '.$items->count().' item'.($items->count() === 1 ? '' : 's').'.']);
+        Inertia::flash('items_deleted', $items->modelKeys());
+
+        return to_route('sales-executive.items.index');
+    }
+
     public function undoDelete(Request $request): RedirectResponse
     {
         $this->authorizeManage($request);
@@ -262,17 +307,20 @@ class ItemController extends Controller
         $department = $this->context->department($request);
         $search = mb_substr($request->string('q')->toString(), 0, 200);
         $parsed = $this->library->parseSearch($search);
+        $category = mb_substr($request->string('category')->toString(), 0, 80);
+        $limit = min(100, max(1, $request->integer('limit', 20)));
 
         $query = Item::query()
             ->where('department_id', $department->id)
             ->whereNull('archived_at')
+            ->when($category !== '', fn (Builder $q) => $q->where('category', $category))
             ->with(['specRows', 'subProducts', 'image'])
             ->orderBy('name');
         $this->library->applyWords($query, $parsed['words']);
 
         $items = $query->limit(300)->get()
             ->filter(fn (Item $item): bool => $this->library->matchesSpecs($item, $parsed['filters']))
-            ->take(20)
+            ->take($limit)
             ->map(fn (Item $item): array => [
                 ...$this->row($item),
                 'source' => 'item',
@@ -299,10 +347,25 @@ class ItemController extends Controller
                 ])->all();
         }
 
+        // The groups (item categories) with how many items each holds, for the quotation's group list.
+        $groups = $request->boolean('groups')
+            ? Item::query()
+                ->where('department_id', $department->id)
+                ->whereNull('archived_at')
+                ->whereNotNull('category')
+                ->selectRaw('category, count(*) as total')
+                ->groupBy('category')
+                ->orderBy('category')
+                ->get()
+                ->map(fn (Item $row): array => ['name' => (string) $row->category, 'count' => (int) $row->getAttribute('total')])
+                ->all()
+            : [];
+
         return response()->json([
             'items' => $items,
             'products' => $products,
             'filters' => array_column($parsed['filters'], 'label'),
+            'groups' => $groups,
         ]);
     }
 

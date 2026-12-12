@@ -20,6 +20,9 @@ final class ItemImportEntry
 
     public bool $hasSpecs = false;
 
+    /** The picture file named in the "Image" column. */
+    public ?string $imageName = null;
+
     public bool $hasSubs = false;
 
     /**

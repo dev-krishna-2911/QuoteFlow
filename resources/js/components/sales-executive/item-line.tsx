@@ -37,6 +37,8 @@ export type StandardSpecRow = {
     name: string;
     value: string | null;
     unit: string | null;
+    /** The choices the item offers: picking one of them is not a change. */
+    options?: string[] | null;
 };
 
 export type FormSubLine = {
@@ -104,6 +106,8 @@ export type LibraryItem = {
         name: string;
         value: string | null;
         unit: string | null;
+        options?: string[] | null;
+        follows?: string | null;
         is_key: boolean;
         is_printed: boolean;
     }[];
@@ -155,6 +159,7 @@ const standardOf = (item: LibraryItem): StandardSpecRow[] =>
         name: row.name,
         value: row.value,
         unit: row.unit,
+        ...(row.options ? { options: row.options } : {}),
     }));
 
 const subLinesOf = (
@@ -284,10 +289,29 @@ export function countSpecChanges(
 
     const mine = specIndex(rows.filter((row) => row.name.trim() !== ''));
     const base = specIndex(standard);
+    // What the item offers as a choice, per row.
+    const offered = new Map<string, Set<string>>();
+    let section = '';
+
+    for (const row of standard) {
+        section = (row.section ?? '').trim() || section;
+        const key = specKey(section, row.name);
+
+        for (const option of row.options ?? []) {
+            offered.set(
+                key,
+                (offered.get(key) ?? new Set<string>()).add(
+                    `${option} ${row.unit ?? ''}`.trim().toLowerCase(),
+                ),
+            );
+        }
+    }
+
     let changes = 0;
 
     mine.forEach((value, key) => {
-        changes += base.get(key) === value ? 0 : 1;
+        changes +=
+            base.get(key) === value || offered.get(key)?.has(value) ? 0 : 1;
     });
     base.forEach((_, key) => {
         changes += mine.has(key) ? 0 : 1;

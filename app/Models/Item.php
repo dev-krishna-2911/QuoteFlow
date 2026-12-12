@@ -60,6 +60,8 @@ class Item extends Model
 
     public const MAX_SPEC_ROWS = 150;
 
+    public const MAX_SPEC_OPTIONS = 30;
+
     public const MAX_SUB_PRODUCTS = 50;
 
     public const MAX_KEY_SPECS = 4;

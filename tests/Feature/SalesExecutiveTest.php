@@ -1642,12 +1642,14 @@ test('manage quotations row actions follow status and the create feature', funct
             ->where('abilities.createQuotation', false));
 });
 
-test('manage quotations is denied to guests non sales executives and inactive departments', function () {
+test('manage quotations is denied to guests, other roles and inactive departments', function () {
     $this->get('/sales-executive/quotations')->assertRedirect(route('login'));
 
     $department = seDepartment();
     $admin = seExecutive($department, Role::DEPARTMENT_ADMIN);
-    $this->actingAs($admin)->get('/sales-executive/quotations')->assertForbidden();
+    // A Department Admin may open Manage Quotations (and only that section).
+    $this->actingAs($admin)->get('/sales-executive/quotations')->assertOk();
+    $this->actingAs($admin)->get('/sales-executive/leads')->assertForbidden();
 
     $closed = seDepartment('Closed', Department::STATUS_INACTIVE);
     $member = seExecutive($closed);

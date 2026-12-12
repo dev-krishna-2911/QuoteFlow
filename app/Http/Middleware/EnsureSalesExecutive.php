@@ -19,10 +19,52 @@ class EnsureSalesExecutive
     {
         $user = $request->user();
 
-        if ($user === null || ! $user->hasSalesExecutiveRole()) {
+        if ($user === null) {
+            abort(403, 'Sales Executive access is required.');
+        }
+
+        // "Back to dashboard" links land an admin on Manage Quotations instead of a 403.
+        if ($request->routeIs('sales-executive.dashboard', 'sales-executive.dashboard.alias')
+            && ! $user->hasSalesExecutiveRole() && $user->hasDepartmentAdminRole()) {
+            return redirect('/sales-executive/quotations');
+        }
+
+        if (! $user->hasSalesExecutiveRole() && ! ($user->hasDepartmentAdminRole() && self::adminMayOpen($request))) {
             abort(403, 'Sales Executive access is required.');
         }
 
         return $next($request);
+    }
+
+    /** Route-name prefixes (after "sales-executive.") a Department Admin may use: Manage Quotations only. */
+    public const ADMIN_ROUTES = [
+        'quotations.',
+        'quotation-images.',
+        'quotation-profile',
+        'customers.',
+        'items.',
+        'spec-templates.',
+        'spec-fields.',
+        'products.',
+        'layouts.',
+    ];
+
+    private static function adminMayOpen(Request $request): bool
+    {
+        $name = (string) $request->route()?->getName();
+
+        if (! str_starts_with($name, 'sales-executive.')) {
+            return false;
+        }
+
+        $name = substr($name, strlen('sales-executive.'));
+
+        foreach (self::ADMIN_ROUTES as $prefix) {
+            if (str_starts_with($name, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

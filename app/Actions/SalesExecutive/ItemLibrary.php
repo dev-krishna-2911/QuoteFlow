@@ -18,7 +18,7 @@ use Illuminate\Validation\ValidationException;
  * editor and the Excel import. Everything is plain text; prices are only
  * defaults: the quotation server still recomputes every line.
  *
- * @phpstan-type SpecRowData array{section: ?string, name: string, value: ?string, unit: ?string, note: ?string, is_key: bool, is_printed: bool}
+ * @phpstan-type SpecRowData array{section: ?string, name: string, value: ?string, unit: ?string, options: ?list<string>, follows: ?string, note: ?string, is_key: bool, is_printed: bool}
  * @phpstan-type SubProductData array{child_item_id: ?int, product_id: ?int, name: string, role: string, label: string, quantity: int, follows_main: bool, default_on: bool, price: float, tax_rate: float, unit: ?string, note: ?string}
  * @phpstan-type ItemData array{attributes: array<string, mixed>, spec_rows: list<SpecRowData>, sub_products: list<SubProductData>}
  */
@@ -257,35 +257,12 @@ class ItemLibrary
         foreach ($filters as $filter) {
             $hit = false;
             foreach ($item->specRows as $row) {
-                $value = $this->leadingNumber((string) $row->value);
-                $unit = mb_strtolower(trim((string) $row->unit));
-                $name = mb_strtolower($row->name);
-
-                if ($filter['op'] === 'unit') {
-                    if ($value === null || $unit !== $filter['unit']) {
-                        continue;
+                // A spec with choices passes when any one choice does.
+                foreach ($row->options ?? [(string) $row->value] as $candidate) {
+                    if ($this->rowPasses($row, (string) $candidate, $filter)) {
+                        $hit = true;
+                        break 2;
                     }
-                    // "Max …" fields mean "at least".
-                    $hit = str_starts_with($name, 'max') ? $value >= $filter['number'] : abs($value - (float) $filter['number']) < 0.0001;
-                } else {
-                    if ($value === null || $filter['param'] === null || ! str_contains($name, $filter['param'])) {
-                        continue;
-                    }
-                    if ($filter['unit'] !== null && $unit !== '' && $unit !== $filter['unit']) {
-                        continue;
-                    }
-                    $n = (float) $filter['number'];
-                    $hit = match ($filter['op']) {
-                        '>=' => $value >= $n,
-                        '<=' => $value <= $n,
-                        '>' => $value > $n,
-                        '<' => $value < $n,
-                        default => abs($value - $n) < 0.0001,
-                    };
-                }
-
-                if ($hit) {
-                    break;
                 }
             }
 
@@ -295,6 +272,46 @@ class ItemLibrary
         }
 
         return true;
+    }
+
+    /**
+     * @param  array{param: ?string, op: string, number: ?float, unit: ?string, text: ?string, label: string}  $filter
+     */
+    private function rowPasses(ItemSpecRow $row, string $candidate, array $filter): bool
+    {
+        $value = $this->leadingNumber($candidate);
+        $unit = mb_strtolower(trim((string) $row->unit));
+        $name = mb_strtolower($row->name);
+
+        if ($value === null) {
+            return false;
+        }
+
+        if ($filter['op'] === 'unit') {
+            if ($unit !== $filter['unit']) {
+                return false;
+            }
+
+            // "Max …" fields mean "at least".
+            return str_starts_with($name, 'max') ? $value >= $filter['number'] : abs($value - (float) $filter['number']) < 0.0001;
+        }
+
+        if ($filter['param'] === null || ! str_contains($name, $filter['param'])) {
+            return false;
+        }
+        if ($filter['unit'] !== null && $unit !== '' && $unit !== $filter['unit']) {
+            return false;
+        }
+
+        $n = (float) $filter['number'];
+
+        return match ($filter['op']) {
+            '>=' => $value >= $n,
+            '<=' => $value <= $n,
+            '>' => $value > $n,
+            '<' => $value < $n,
+            default => abs($value - $n) < 0.0001,
+        };
     }
 
     /**
@@ -314,7 +331,7 @@ class ItemLibrary
                     ->orWhere('category', 'like', $like)
                     ->orWhere('keywords', 'like', $like)
                     ->orWhere('description', 'like', $like)
-                    ->orWhereHas('specRows', fn (Builder $rows) => $rows->where('value', 'like', $like)->orWhere('name', 'like', $like));
+                    ->orWhereHas('specRows', fn (Builder $rows) => $rows->where('value', 'like', $like)->orWhere('name', 'like', $like)->orWhere('options', 'like', $like));
             });
         }
     }
@@ -354,8 +371,10 @@ class ItemLibrary
             $value = $this->text($row['value'] ?? null, 255);
             $unit = $this->text($row['unit'] ?? null, 30);
             $note = $this->text($row['note'] ?? null, 255);
+            $options = $this->options($row['options'] ?? null);
+            $follows = $this->text($row['follows'] ?? null, 120);
 
-            if ($rowSection === null && $name === null && $value === null && $unit === null && $note === null) {
+            if ($rowSection === null && $name === null && $value === null && $unit === null && $note === null && $options === null) {
                 continue;
             }
             $section = $rowSection ?? $section;
@@ -380,10 +399,29 @@ class ItemLibrary
                 'name' => $name,
                 'value' => $value,
                 'unit' => $unit,
+                'options' => $options,
+                'follows' => $options === null ? null : $follows,
                 'note' => $note,
                 'is_key' => $isKey,
                 'is_printed' => filter_var($row['is_printed'] ?? true, FILTER_VALIDATE_BOOLEAN),
             ];
+        }
+
+        // "Follows" must name another spec of this item that has choices, with
+        // as many values as it has choices; anything else is dropped.
+        $drivers = [];
+        foreach ($out as $row) {
+            if ($row['options'] !== null && $row['follows'] === null) {
+                $drivers[mb_strtolower($row['name'])] = count($row['options']);
+            }
+        }
+        foreach ($out as $i => $row) {
+            if ($row['follows'] !== null) {
+                $driver = mb_strtolower($row['follows']);
+                if (! isset($drivers[$driver]) || $drivers[$driver] !== count($row['options'] ?? []) || $driver === mb_strtolower($row['name'])) {
+                    $out[$i]['follows'] = null;
+                }
+            }
         }
 
         if (count($out) > Item::MAX_SPEC_ROWS) {
@@ -517,6 +555,35 @@ class ItemLibrary
         return $id;
     }
 
+    /**
+     * The choices of a spec: a list, or text with the choices split by "|".
+     * Fewer than two choices is no choice at all.
+     *
+     * @return list<string>|null
+     */
+    private function options(mixed $value): ?array
+    {
+        if (is_string($value)) {
+            $value = explode('|', $value);
+        }
+        if (! is_array($value)) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($value as $option) {
+            $text = is_scalar($option) ? $this->text($option, 120) : null;
+            if ($text !== null) {
+                $out[] = $text;
+            }
+        }
+
+        // Positions matter for "follows", so equal choices are kept.
+        $out = array_slice($out, 0, Item::MAX_SPEC_OPTIONS);
+
+        return count($out) >= 2 ? $out : null;
+    }
+
     private function text(mixed $value, int $max, bool $multiline = false): ?string
     {
         if (! is_scalar($value)) {
@@ -554,7 +621,7 @@ class ItemLibrary
     {
         return md5((string) json_encode([
             $item->only(['name', 'code', 'category', 'item_type', 'unit', 'price', 'tax_rate', 'hsn', 'description', 'keywords', 'fixed_price', 'max_discount_percent', 'image_id', 'datasheet']),
-            $item->specRows->map(fn (ItemSpecRow $row) => $row->only(['section', 'name', 'value', 'unit', 'note', 'is_key', 'is_printed']))->all(),
+            $item->specRows->map(fn (ItemSpecRow $row) => $row->only(['section', 'name', 'value', 'unit', 'options', 'follows', 'note', 'is_key', 'is_printed']))->all(),
             $item->subProducts->map(fn (ItemSubProduct $sub) => $sub->only(['child_item_id', 'product_id', 'name', 'role', 'label', 'quantity', 'follows_main', 'default_on', 'price', 'tax_rate', 'unit', 'note']))->all(),
         ]));
     }
@@ -580,7 +647,7 @@ class ItemLibrary
             'updated_by' => $item->updater?->name,
             'updated_at' => $item->updated_at?->toIso8601String(),
             'key_specs' => $item->keySpecs(),
-            'spec_rows' => $item->specRows->map(fn (ItemSpecRow $row): array => $row->only(['section', 'name', 'value', 'unit', 'note', 'is_key', 'is_printed']))->all(),
+            'spec_rows' => $item->specRows->map(fn (ItemSpecRow $row): array => $row->only(['section', 'name', 'value', 'unit', 'options', 'follows', 'note', 'is_key', 'is_printed']))->all(),
             'sub_products' => $item->subProducts->map(fn (ItemSubProduct $sub): array => [
                 ...$sub->only(['child_item_id', 'product_id', 'name', 'role', 'label', 'quantity', 'follows_main', 'default_on', 'unit', 'note']),
                 // A deleted child item reads as a typed line with its stored name and price.

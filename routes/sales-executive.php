@@ -152,6 +152,9 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
                 ->middleware('throttle:30,1')
                 ->name('items.from-line');
             Route::post('items/delete', [ItemController::class, 'destroy'])->name('items.destroy');
+            Route::post('items/delete-category', [ItemController::class, 'destroyCategory'])
+                ->middleware('throttle:6,1')
+                ->name('items.destroy-category');
             Route::post('items/undo-delete', [ItemController::class, 'undoDelete'])->name('items.undo-delete');
             // Import items from Excel or CSV (P7.7): preview, import, sample file.
             Route::middleware(['feature_enabled:CSV_IMPORT', 'throttle:20,1'])->group(function (): void {

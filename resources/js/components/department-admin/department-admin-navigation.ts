@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import {
     BarChart3,
     Boxes,
+    ClipboardList,
     FileText,
     LayoutDashboard,
     LogOut,
@@ -61,6 +62,11 @@ export const departmentAdminNavigation: DepartmentAdminNavItem[] = [
         href: '/department-admin/quotations',
         icon: Receipt,
     },
+    {
+        title: 'Manage Quotations',
+        href: '/sales-executive/quotations',
+        icon: ClipboardList,
+    },
     { title: 'Settings', href: '/department-admin/settings', icon: Settings },
 ];
 
@@ -71,6 +77,13 @@ export function resolveDepartmentAdminActive(
     items: DepartmentAdminNavItem[] = departmentAdminNavigation,
 ): DepartmentAdminNavItem | null {
     const path = url.split('?')[0].split('#')[0];
+    // Every Manage Quotations page (customers, items, layouts...) lives under /sales-executive.
+    if (path.startsWith('/sales-executive')) {
+        return (
+            items.find((item) => item.href === '/sales-executive/quotations') ??
+            null
+        );
+    }
     const sorted = [...items].sort((a, b) => b.href.length - a.href.length);
 
     for (const item of sorted) {

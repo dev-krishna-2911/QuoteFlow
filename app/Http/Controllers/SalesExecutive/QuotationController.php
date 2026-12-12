@@ -661,7 +661,7 @@ class QuotationController extends Controller
         Inertia::flash('toast', ['type' => 'success', 'message' => 'Draft quotation deleted.']);
 
         // Deleting from Manage Quotations returns to that list; anywhere else keeps the dashboard.
-        if ($request->input('return_to') === 'manage') {
+        if ($request->input('return_to') === 'manage' || ! $this->context->user($request)->hasSalesExecutiveRole()) {
             return to_route('sales-executive.quotations.index');
         }
 

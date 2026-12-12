@@ -1,0 +1,927 @@
+import { Plus, RotateCcw, Search } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+    fetchLibraryItem,
+    lineFromItem,
+    type LibraryItem,
+} from '@/components/sales-executive/item-line';
+import {
+    SearchSelect,
+    type SelectOption,
+} from '@/components/sales-executive/search-select';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
+
+type Group = { name: string; count: number };
+
+/** One item of /sales-executive/items/search. */
+type Machine = {
+    id: number;
+    name: string;
+    code: string | null;
+    category: string | null;
+    key_specs?: string;
+    image_url?: string | null;
+};
+
+type SearchResult = { items: Machine[]; groups: Group[] };
+
+/** The quotation line the picker hands back, ready for the form. */
+export type PickedLine = ReturnType<typeof lineFromItem>;
+
+const MAX_QTY = 100000;
+
+async function searchItems(
+    params: Record<string, string>,
+): Promise<SearchResult> {
+    const response = await fetch(
+        `/sales-executive/items/search?${new URLSearchParams(params)}`,
+        {
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+        },
+    );
+
+    if (!response.ok) {
+        throw new Error(String(response.status));
+    }
+
+    const json = (await response.json()) as Partial<SearchResult>;
+
+    return { items: json.items ?? [], groups: json.groups ?? [] };
+}
+
+const words = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean);
+
+const optionLabel = (option: string, unit: string | null) =>
+    unit ? `${option} ${unit}` : option;
+
+/**
+ * Pick an item for the quotation: choose a group, then an item in it (or
+ * find one by a specification), set the choices it offers, tick which specs
+ * print on the quotation, and add it. Every spec of the item is shown;
+ * one with choices is a dropdown you can type in, and a spec that goes along
+ * with another (cutting thickness with laser power) follows it. Pick another
+ * group at any time to add something from a different group.
+ */
+export function LibraryItemPicker({
+    currency,
+    lineRoom,
+    onAdd,
+}: {
+    currency: string;
+    /** How many more lines the quotation can take. */
+    lineRoom: number;
+    onAdd: (line: PickedLine) => void;
+}) {
+    const [groups, setGroups] = useState<Group[]>([]);
+    const [group, setGroup] = useState<string | null>(null);
+    const [machines, setMachines] = useState<Machine[]>([]);
+    const [machinesState, setMachinesState] = useState<
+        'loading' | 'ready' | 'error'
+    >('loading');
+    const [machineId, setMachineId] = useState<string | null>(null);
+
+    const [item, setItem] = useState<LibraryItem | null>(null);
+    const [itemState, setItemState] = useState<'idle' | 'loading' | 'error'>(
+        'idle',
+    );
+    const [values, setValues] = useState<string[]>([]);
+    const [shown, setShown] = useState<boolean[]>([]);
+    const [extrasChosen, setExtrasChosen] = useState<boolean[]>([]);
+    const [quantity, setQuantity] = useState('1');
+    const [price, setPrice] = useState('');
+    const [specFilter, setSpecFilter] = useState('');
+    const [notice, setNotice] = useState<string | null>(null);
+
+    const [find, setFind] = useState('');
+    const [found, setFound] = useState<Machine[] | null>(null);
+    const [finding, setFinding] = useState(false);
+
+    const machineRequest = useRef(0);
+    const itemRequest = useRef(0);
+    const findRequest = useRef(0);
+    const panel = useRef<HTMLElement>(null);
+
+    // The groups, once.
+    useEffect(() => {
+        void searchItems({ groups: '1', limit: '1' })
+            .then((result) => {
+                setGroups(result.groups);
+
+                if (result.groups.length === 1) {
+                    setGroup(result.groups[0].name);
+                }
+            })
+            .catch(() => undefined);
+    }, []);
+
+    // The machines of the chosen group (all of them when no group is chosen).
+    useEffect(() => {
+        const id = ++machineRequest.current;
+        setMachinesState('loading');
+
+        void searchItems({
+            limit: '100',
+            ...(group ? { category: group } : {}),
+        })
+            .then((result) => {
+                if (id === machineRequest.current) {
+                    setMachines(result.items);
+                    setMachinesState('ready');
+                }
+            })
+            .catch(() => {
+                if (id === machineRequest.current) {
+                    setMachinesState('error');
+                }
+            });
+    }, [group]);
+
+    // Find by a specification: "fiber 3 kw", "power >= 6 kw".
+    useEffect(() => {
+        const text = find.trim();
+
+        if (text.length < 2) {
+            setFound(null);
+            setFinding(false);
+
+            return;
+        }
+
+        const id = ++findRequest.current;
+        setFinding(true);
+
+        const timer = window.setTimeout(() => {
+            void searchItems({ q: text, limit: '8' })
+                .then((result) => {
+                    if (id === findRequest.current) {
+                        setFound(result.items);
+                        setFinding(false);
+                    }
+                })
+                .catch(() => {
+                    if (id === findRequest.current) {
+                        setFound([]);
+                        setFinding(false);
+                    }
+                });
+        }, 250);
+
+        return () => window.clearTimeout(timer);
+    }, [find]);
+
+    // The chosen item, with every spec at its default.
+    useEffect(() => {
+        const id = ++itemRequest.current;
+
+        if (machineId === null) {
+            setItem(null);
+            setItemState('idle');
+
+            return;
+        }
+
+        setItemState('loading');
+
+        void fetchLibraryItem(Number(machineId))
+            .then((library) => {
+                if (id !== itemRequest.current) {
+                    return;
+                }
+
+                setItem(library);
+                setValues(library.spec_rows.map((row) => row.value ?? ''));
+                setShown(library.spec_rows.map((row) => row.is_printed));
+                setExtrasChosen(
+                    library.sub_products
+                        .filter((sub) => sub.role === 'optional')
+                        .map((sub) => sub.default_on),
+                );
+                setQuantity('1');
+                setPrice(library.price > 0 ? String(library.price) : '');
+                setSpecFilter('');
+                setItemState('idle');
+            })
+            .catch(() => {
+                if (id === itemRequest.current) {
+                    setItemState('error');
+                }
+            });
+    }, [machineId]);
+
+    const groupOptions: SelectOption[] = groups.map((entry) => ({
+        value: entry.name,
+        label: entry.name,
+        hint: `${entry.count} item${entry.count === 1 ? '' : 's'}`,
+    }));
+
+    const machineOptions: SelectOption[] = machines.map((machine) => ({
+        value: String(machine.id),
+        label: machine.name,
+        hint: [machine.code, group ? null : machine.category, machine.key_specs]
+            .filter(Boolean)
+            .join(' · '),
+        image: machine.image_url,
+    }));
+
+    // Specs with their section carried down (a blank section continues the one above).
+    const rows = useMemo(() => {
+        let section = '';
+
+        return (item?.spec_rows ?? []).map((row, index) => {
+            section = (row.section ?? '').trim() || section;
+
+            return { row, index, section };
+        });
+    }, [item]);
+
+    const visible = useMemo(() => {
+        const wanted = words(specFilter);
+
+        return rows.filter(({ row, section, index }) => {
+            if (wanted.length === 0) {
+                return true;
+            }
+
+            const text =
+                `${section} ${row.name} ${values[index] ?? ''}`.toLowerCase();
+
+            return wanted.every((word) => text.includes(word));
+        });
+    }, [rows, specFilter, values]);
+
+    const sections = useMemo(() => {
+        const out: { name: string; rows: typeof rows }[] = [];
+
+        for (const entry of visible) {
+            const last = out[out.length - 1];
+
+            if (last && last.name === entry.section) {
+                last.rows.push(entry);
+            } else {
+                out.push({ name: entry.section, rows: [entry] });
+            }
+        }
+
+        return out;
+    }, [visible]);
+
+    const optional = (item?.sub_products ?? []).filter(
+        (sub) => sub.role === 'optional',
+    );
+    const included = (item?.sub_products ?? []).filter(
+        (sub) => sub.role === 'included',
+    );
+
+    const setValue = (index: number, next: string) => {
+        if (!item) {
+            return;
+        }
+
+        const changed = item.spec_rows[index];
+        const copy = [...values];
+        copy[index] = next;
+
+        // The specs that go along with this one move to the same position.
+        const position = (changed.options ?? []).indexOf(next);
+
+        if (position >= 0) {
+            item.spec_rows.forEach((row, other) => {
+                const mine = row.options ?? [];
+
+                if (
+                    other !== index &&
+                    row.follows &&
+                    row.follows.toLowerCase() === changed.name.toLowerCase() &&
+                    mine.length === (changed.options ?? []).length
+                ) {
+                    copy[other] = mine[position];
+                }
+            });
+        }
+
+        setValues(copy);
+    };
+
+    const reset = () => {
+        if (!item) {
+            return;
+        }
+
+        setValues(item.spec_rows.map((row) => row.value ?? ''));
+        setShown(item.spec_rows.map((row) => row.is_printed));
+    };
+
+    const pickFound = (machine: Machine) => {
+        if (machine.category) {
+            setGroup(machine.category);
+        }
+
+        setMachineId(String(machine.id));
+        setFind('');
+        setFound(null);
+        setNotice(null);
+    };
+
+    const quantityNumber = Number(quantity);
+    const quantityOk =
+        Number.isInteger(quantityNumber) &&
+        quantityNumber >= 1 &&
+        quantityNumber <= MAX_QTY;
+    const priceNumber = price.trim() === '' ? null : Number(price);
+    const priceOk =
+        priceNumber === null || (priceNumber >= 0 && !isNaN(priceNumber));
+    const shownCount = shown.filter(Boolean).length;
+
+    const add = () => {
+        if (!item || !quantityOk || !priceOk || lineRoom <= 0) {
+            return;
+        }
+
+        const base = lineFromItem(item);
+        let extra = -1;
+
+        onAdd({
+            ...base,
+            quantity: quantityNumber,
+            unit_price: priceNumber === null ? '' : priceNumber,
+            spec_rows: item.spec_rows.map((row, index) => ({
+                section: row.section ?? '',
+                name: row.name,
+                value: values[index] ?? '',
+                unit: row.unit ?? '',
+                is_key: row.is_key,
+                is_printed: shown[index] ?? true,
+            })),
+            extras: base.extras.map((sub) => {
+                extra += 1;
+
+                return { ...sub, chosen: extrasChosen[extra] ?? false };
+            }),
+        });
+
+        setNotice(`Added “${item.name}”. Pick another item, or another group.`);
+        setMachineId(null);
+
+        // The new line appears above this panel; bring the panel back into view
+        // so the next item can be added straight away.
+        window.setTimeout(
+            () =>
+                panel.current?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'center',
+                }),
+            150,
+        );
+    };
+
+    return (
+        <section
+            ref={panel}
+            aria-label="Pick an item"
+            className="flex flex-col gap-4 rounded-xl border border-blue-100 bg-blue-50/40 p-4"
+        >
+            <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                    Pick an item from your library
+                </h3>
+                <p className="text-sm text-slate-600">
+                    Choose a group (a category such as Machines, Accessories or
+                    Services), then an item in it. Set its options, tick the
+                    specifications to show on the quotation, and add it. Change
+                    the group to add something from a different group.
+                </p>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                    <label
+                        htmlFor="machine-group"
+                        className="text-xs font-medium text-slate-700"
+                    >
+                        Group
+                    </label>
+                    <SearchSelect
+                        id="machine-group"
+                        ariaLabel="Group"
+                        options={groupOptions}
+                        value={group}
+                        placeholder="All groups"
+                        searchPlaceholder="Type a group, e.g. laser…"
+                        emptyText="No group matches."
+                        clearable
+                        disabled={groups.length === 0}
+                        onChange={(next) => {
+                            setGroup(next);
+                            setMachineId(null);
+                            setNotice(null);
+                        }}
+                    />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                    <label
+                        htmlFor="machine-choice"
+                        className="text-xs font-medium text-slate-700"
+                    >
+                        Item
+                    </label>
+                    <SearchSelect
+                        id="machine-choice"
+                        ariaLabel="Item"
+                        options={machineOptions}
+                        value={machineId}
+                        placeholder={
+                            machinesState === 'loading'
+                                ? 'Loading items…'
+                                : machines.length === 0
+                                  ? 'No items in this group yet'
+                                  : `Choose an item (${machines.length})`
+                        }
+                        searchPlaceholder="Type a name, model or spec…"
+                        emptyText="No item matches."
+                        disabled={machines.length === 0}
+                        onChange={(next) => {
+                            setMachineId(next);
+                            setNotice(null);
+                        }}
+                    />
+                </div>
+            </div>
+
+            {machinesState === 'error' ? (
+                <p role="alert" className="text-sm text-red-600">
+                    The items could not be loaded. Reload the page and try
+                    again.
+                </p>
+            ) : null}
+            {machinesState === 'ready' &&
+            machines.length === 0 &&
+            groups.length === 0 ? (
+                <p className="text-sm text-slate-600">
+                    You have no items yet. Add them under{' '}
+                    <a
+                        href="/sales-executive/items"
+                        className="font-medium text-blue-700 hover:underline"
+                    >
+                        Manage Quotations → Items
+                    </a>
+                    , or import an Excel or CSV file there.
+                </p>
+            ) : null}
+
+            <div className="flex flex-col gap-1.5">
+                <label
+                    htmlFor="machine-find"
+                    className="text-xs font-medium text-slate-700"
+                >
+                    Or find an item by a specification
+                </label>
+                <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
+                    <Input
+                        id="machine-find"
+                        className="bg-white pl-9"
+                        maxLength={200}
+                        placeholder="e.g. fiber 3 kw, power >= 6 kw, 500 ml, steel"
+                        value={find}
+                        onChange={(event) => setFind(event.target.value)}
+                    />
+                </div>
+                {found !== null || finding ? (
+                    <ul className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                        {found === null || found.length === 0 ? (
+                            <li className="px-3 py-3 text-sm text-slate-500">
+                                {finding
+                                    ? 'Searching…'
+                                    : 'No item has that specification.'}
+                            </li>
+                        ) : (
+                            found.map((machine) => (
+                                <li key={machine.id}>
+                                    <button
+                                        type="button"
+                                        className="flex w-full items-center gap-3 border-b border-slate-100 px-3 py-2 text-left text-sm last:border-0 hover:bg-blue-50"
+                                        onClick={() => pickFound(machine)}
+                                    >
+                                        {machine.image_url ? (
+                                            <img
+                                                src={machine.image_url}
+                                                alt=""
+                                                className="size-10 shrink-0 rounded border border-slate-200 bg-white object-contain"
+                                            />
+                                        ) : null}
+                                        <span className="min-w-0">
+                                            <span className="block truncate font-medium text-slate-900">
+                                                {machine.name}
+                                            </span>
+                                            <span className="block truncate text-xs text-slate-500">
+                                                {[
+                                                    machine.category,
+                                                    machine.code,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(' · ')}
+                                            </span>
+                                            {machine.key_specs ? (
+                                                <span className="block truncate text-xs text-slate-600">
+                                                    {machine.key_specs}
+                                                </span>
+                                            ) : null}
+                                        </span>
+                                    </button>
+                                </li>
+                            ))
+                        )}
+                    </ul>
+                ) : null}
+            </div>
+
+            {notice ? (
+                <p
+                    role="status"
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800"
+                >
+                    {notice}
+                </p>
+            ) : null}
+
+            {itemState === 'loading' ? (
+                <p className="text-sm text-slate-600">Opening the item…</p>
+            ) : null}
+            {itemState === 'error' ? (
+                <p role="alert" className="text-sm text-red-600">
+                    This item could not be opened. Try again.
+                </p>
+            ) : null}
+
+            {item && itemState === 'idle' ? (
+                <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4">
+                    <div className="flex flex-wrap items-start gap-4">
+                        {item.image_url ? (
+                            <img
+                                src={item.image_url}
+                                alt=""
+                                className="h-20 w-28 shrink-0 rounded-lg border border-slate-200 bg-white object-contain"
+                            />
+                        ) : null}
+                        <div className="min-w-0 flex-1">
+                            <p className="text-base font-semibold text-slate-900">
+                                {item.name}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                                {[item.category, item.code]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                            </p>
+                            {item.description ? (
+                                <p className="mt-1 line-clamp-2 text-sm text-slate-600">
+                                    {item.description}
+                                </p>
+                            ) : null}
+                            {included.length > 0 ? (
+                                <p className="mt-1 text-xs text-slate-500">
+                                    Comes with:{' '}
+                                    {included.map((sub) => sub.name).join(', ')}
+                                </p>
+                            ) : null}
+                        </div>
+                        <div className="flex gap-3">
+                            <div className="flex w-24 flex-col gap-1">
+                                <label
+                                    htmlFor="machine-qty"
+                                    className="text-xs font-medium text-slate-700"
+                                >
+                                    Qty
+                                </label>
+                                <Input
+                                    id="machine-qty"
+                                    inputMode="numeric"
+                                    value={quantity}
+                                    aria-invalid={!quantityOk}
+                                    onChange={(event) =>
+                                        setQuantity(
+                                            event.target.value.replace(
+                                                /[^\d]/g,
+                                                '',
+                                            ),
+                                        )
+                                    }
+                                />
+                            </div>
+                            <div className="flex w-36 flex-col gap-1">
+                                <label
+                                    htmlFor="machine-price"
+                                    className="text-xs font-medium text-slate-700"
+                                >
+                                    Unit price ({currency})
+                                </label>
+                                <Input
+                                    id="machine-price"
+                                    inputMode="decimal"
+                                    value={price}
+                                    placeholder="Enter price"
+                                    aria-invalid={!priceOk}
+                                    onChange={(event) =>
+                                        setPrice(
+                                            event.target.value.replace(
+                                                /[^\d.]/g,
+                                                '',
+                                            ),
+                                        )
+                                    }
+                                />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative min-w-52 flex-1">
+                            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
+                            <Input
+                                aria-label="Filter the specifications"
+                                className="pl-9"
+                                placeholder="Filter the specifications…"
+                                value={specFilter}
+                                onChange={(event) =>
+                                    setSpecFilter(event.target.value)
+                                }
+                            />
+                        </div>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setShown(shown.map(() => true))}
+                        >
+                            Show all
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setShown(shown.map(() => false))}
+                        >
+                            Hide all
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                                setShown(
+                                    item.spec_rows.map((row) => row.is_key),
+                                )
+                            }
+                        >
+                            Key specs only
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={reset}
+                        >
+                            <RotateCcw className="size-3.5" />
+                            Reset
+                        </Button>
+                    </div>
+
+                    <p className="text-xs text-slate-500">
+                        {shownCount} of {item.spec_rows.length} specifications
+                        will show on the quotation. A specification with a
+                        dropdown has options you can type to search; others go
+                        along with the option you pick.
+                    </p>
+
+                    {item.spec_rows.length === 0 ? (
+                        <p className="text-sm text-slate-600">
+                            This item has no specifications.
+                        </p>
+                    ) : visible.length === 0 ? (
+                        <p className="text-sm text-slate-600">
+                            No specification matches “{specFilter}”.
+                        </p>
+                    ) : (
+                        <div className="overflow-hidden rounded-lg border border-slate-200">
+                            {sections.map((section, sectionIndex) => (
+                                <div key={`${section.name}${sectionIndex}`}>
+                                    {section.name ? (
+                                        <div className="flex items-center justify-between bg-slate-50 px-3 py-1.5 text-xs font-semibold tracking-wide text-slate-600 uppercase">
+                                            <span>{section.name}</span>
+                                            <button
+                                                type="button"
+                                                className="font-medium text-blue-700 normal-case hover:underline"
+                                                onClick={() => {
+                                                    const copy = [...shown];
+                                                    const all =
+                                                        section.rows.every(
+                                                            (entry) =>
+                                                                copy[
+                                                                    entry.index
+                                                                ],
+                                                        );
+
+                                                    section.rows.forEach(
+                                                        (entry) => {
+                                                            copy[entry.index] =
+                                                                !all;
+                                                        },
+                                                    );
+                                                    setShown(copy);
+                                                }}
+                                            >
+                                                {section.rows.every(
+                                                    (entry) =>
+                                                        shown[entry.index],
+                                                )
+                                                    ? 'Hide section'
+                                                    : 'Show section'}
+                                            </button>
+                                        </div>
+                                    ) : null}
+                                    {section.rows.map(({ row, index }) => {
+                                        const options = row.options ?? [];
+                                        const linked = Boolean(row.follows);
+
+                                        return (
+                                            <div
+                                                key={index}
+                                                className={cn(
+                                                    'grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 border-t border-slate-100 px-3 py-2 sm:grid-cols-[auto_minmax(0,1fr)_minmax(0,1.2fr)]',
+                                                    !shown[index] &&
+                                                        'bg-slate-50/60',
+                                                )}
+                                            >
+                                                <Checkbox
+                                                    aria-label={`Show ${row.name} on the quotation`}
+                                                    checked={shown[index]}
+                                                    onCheckedChange={(
+                                                        checked,
+                                                    ) => {
+                                                        const copy = [...shown];
+                                                        copy[index] =
+                                                            checked === true;
+                                                        setShown(copy);
+                                                    }}
+                                                />
+                                                <div
+                                                    className={cn(
+                                                        'min-w-0 text-sm',
+                                                        shown[index]
+                                                            ? 'text-slate-900'
+                                                            : 'text-slate-500',
+                                                    )}
+                                                >
+                                                    <span className="break-words">
+                                                        {row.name}
+                                                    </span>
+                                                    {linked ? (
+                                                        <span className="block text-xs text-slate-500">
+                                                            goes with{' '}
+                                                            {row.follows}
+                                                        </span>
+                                                    ) : null}
+                                                </div>
+                                                <div className="col-span-2 sm:col-span-1">
+                                                    {options.length > 1 ? (
+                                                        <SearchSelect
+                                                            ariaLabel={row.name}
+                                                            searchPlaceholder={`Search ${row.name}…`}
+                                                            value={
+                                                                options.includes(
+                                                                    values[
+                                                                        index
+                                                                    ],
+                                                                )
+                                                                    ? values[
+                                                                          index
+                                                                      ]
+                                                                    : null
+                                                            }
+                                                            options={options.map(
+                                                                (
+                                                                    option,
+                                                                    position,
+                                                                ) => ({
+                                                                    value: option,
+                                                                    label: optionLabel(
+                                                                        option,
+                                                                        row.unit,
+                                                                    ),
+                                                                    hint: `Option ${position + 1} of ${options.length}`,
+                                                                }),
+                                                            )}
+                                                            onChange={(next) =>
+                                                                next !== null &&
+                                                                setValue(
+                                                                    index,
+                                                                    next,
+                                                                )
+                                                            }
+                                                        />
+                                                    ) : (
+                                                        <div className="flex items-center gap-2">
+                                                            <Input
+                                                                aria-label={`Value of ${row.name}`}
+                                                                maxLength={255}
+                                                                value={
+                                                                    values[
+                                                                        index
+                                                                    ] ?? ''
+                                                                }
+                                                                onChange={(
+                                                                    event,
+                                                                ) =>
+                                                                    setValue(
+                                                                        index,
+                                                                        event
+                                                                            .target
+                                                                            .value,
+                                                                    )
+                                                                }
+                                                            />
+                                                            {row.unit ? (
+                                                                <span className="shrink-0 text-sm text-slate-500">
+                                                                    {row.unit}
+                                                                </span>
+                                                            ) : null}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {optional.length > 0 ? (
+                        <fieldset className="flex flex-col gap-2 rounded-lg border border-slate-200 p-3">
+                            <legend className="px-1 text-xs font-semibold tracking-wide text-slate-600 uppercase">
+                                Optional extras
+                            </legend>
+                            {optional.map((sub, position) => (
+                                <label
+                                    key={`${sub.name}${position}`}
+                                    className="flex items-center gap-2 text-sm text-slate-800"
+                                >
+                                    <Checkbox
+                                        checked={
+                                            extrasChosen[position] ?? false
+                                        }
+                                        onCheckedChange={(checked) => {
+                                            const copy = [...extrasChosen];
+                                            copy[position] = checked === true;
+                                            setExtrasChosen(copy);
+                                        }}
+                                    />
+                                    <span className="flex-1">{sub.name}</span>
+                                    {sub.price > 0 ? (
+                                        <span className="text-slate-500">
+                                            {sub.price.toFixed(2)} {currency}
+                                        </span>
+                                    ) : null}
+                                </label>
+                            ))}
+                        </fieldset>
+                    ) : null}
+
+                    {priceNumber === null ? (
+                        <p className="text-xs text-amber-700">
+                            This item has no price saved. Enter the unit price
+                            above, or on the line after adding it.
+                        </p>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center justify-end gap-3">
+                        {lineRoom <= 0 ? (
+                            <span className="text-sm text-red-600">
+                                This quotation is full. Remove a line first.
+                            </span>
+                        ) : null}
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() => setMachineId(null)}
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            type="button"
+                            className="bg-blue-600 text-white hover:bg-blue-700"
+                            disabled={!quantityOk || !priceOk || lineRoom <= 0}
+                            onClick={add}
+                        >
+                            <Plus className="size-4" />
+                            Add to quotation
+                        </Button>
+                    </div>
+                </div>
+            ) : null}
+        </section>
+    );
+}

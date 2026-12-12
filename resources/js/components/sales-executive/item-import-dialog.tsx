@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { Download, FileSpreadsheet } from 'lucide-react';
+import { Download, FileSpreadsheet, Images } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { pictureAsPngFile } from '@/lib/quotation-image-upload';
 import { cn } from '@/lib/utils';
 
 type PlanStatus = 'new' | 'update' | 'skip' | 'error';
@@ -80,6 +81,7 @@ export function ItemImportDialog({
     onOpenChange: (open: boolean) => void;
 }) {
     const [file, setFile] = useState<File | null>(null);
+    const [pictures, setPictures] = useState<File[]>([]);
     const [mode, setMode] = useState<Mode>('skip');
     const [plan, setPlan] = useState<Plan | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -87,6 +89,7 @@ export function ItemImportDialog({
 
     const reset = () => {
         setFile(null);
+        setPictures([]);
         setPlan(null);
         setError(null);
         setMode('skip');
@@ -97,14 +100,19 @@ export function ItemImportDialog({
             return null;
         }
 
-        const body = new FormData();
-        body.append('file', file);
-        body.append('mode', chosenMode);
-
         setLoading(true);
         setError(null);
 
         try {
+            const body = new FormData();
+            body.append('file', file);
+            body.append('mode', chosenMode);
+
+            // Photos are turned into small PNG files here; the server reads PNG only.
+            for (const picture of pictures) {
+                body.append('pictures[]', await pictureAsPngFile(picture));
+            }
+
             const response = await fetch(url, {
                 method: 'POST',
                 credentials: 'same-origin',
@@ -124,8 +132,12 @@ export function ItemImportDialog({
             }
 
             return json;
-        } catch {
-            setError('No connection. Please try again.');
+        } catch (failure) {
+            setError(
+                failure instanceof Error && failure.message
+                    ? failure.message
+                    : 'No connection. Please try again.',
+            );
 
             return null;
         } finally {
@@ -172,8 +184,9 @@ export function ItemImportDialog({
                 <DialogHeader>
                     <DialogTitle>Import items from Excel</DialogTitle>
                     <DialogDescription className="text-slate-600">
-                        An Items sheet, with optional Specs and Sub-products
-                        sheets. Nothing is saved until you press Import.
+                        An Excel file with an Items sheet (and optional Specs
+                        and Sub-products sheets), or one CSV with a row per
+                        specification. Nothing is saved until you press Import.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -194,6 +207,28 @@ export function ItemImportDialog({
                                 }}
                             />
                         </label>
+                        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-700 hover:bg-slate-50">
+                            <Images className="size-4 text-slate-500" />
+                            <span>
+                                {pictures.length > 0
+                                    ? `${pictures.length} picture${pictures.length === 1 ? '' : 's'} chosen`
+                                    : 'Choose pictures (optional)'}
+                            </span>
+                            <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                className="sr-only"
+                                aria-label="Pictures named in the Image column"
+                                onChange={(event) => {
+                                    setPictures(
+                                        Array.from(event.target.files ?? []),
+                                    );
+                                    setPlan(null);
+                                    setError(null);
+                                }}
+                            />
+                        </label>
                         <a
                             href={`${BASE}/sample`}
                             className="inline-flex items-center gap-1 text-blue-700 hover:underline"
@@ -202,6 +237,10 @@ export function ItemImportDialog({
                             Download sample file
                         </a>
                     </div>
+                    <p className="-mt-2 text-xs text-slate-500">
+                        Pictures are matched to the “Image” column by file name.
+                        Select all the picture files at once.
+                    </p>
 
                     <fieldset className="flex flex-col gap-2">
                         <legend className="mb-1 font-medium text-slate-800">

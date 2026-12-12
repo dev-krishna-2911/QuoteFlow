@@ -48,6 +48,8 @@ class HandleInertiaRequests extends Middleware
                 'user' => $request->user(),
                 'isSuperAdmin' => $request->user()?->isSuperAdmin() ?? false,
             ],
+            // Sales Executive pages render inside the Department Admin shell for an admin.
+            'salesWorkspace' => fn (): string => $request->user()?->hasSalesExecutiveRole() ? 'sales_executive' : 'department_admin',
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
             'followUpsOverdue' => fn (): ?int => $this->followUpsOverdue($request),
         ];

@@ -527,6 +527,8 @@ class QuotationCalculator
             'name' => $row->name,
             'value' => $row->value,
             'unit' => $row->unit,
+            // The choices the item offers: picking one of them is not a change.
+            ...($row->options === null ? [] : ['options' => $row->options]),
         ])->all())];
     }
 
@@ -535,10 +537,11 @@ class QuotationCalculator
      * rows and removed rows. A blank section continues the one above.
      *
      * @param  list<array{section: ?string, name: string, value: ?string, unit: ?string, is_key?: bool, is_printed?: bool}>  $rows
-     * @param  list<array{section: ?string, name: string, value: ?string, unit: ?string}>  $standard
+     * @param  list<array{section: ?string, name: string, value: ?string, unit: ?string, options?: list<string>}>  $standard
      */
     public static function countSpecChanges(array $rows, array $standard): int
     {
+        $text = fn (?string $value, ?string $unit): string => mb_strtolower(trim(($value ?? '').' '.($unit ?? '')));
         $index = function (array $list): array {
             $out = [];
             $section = '';
@@ -550,11 +553,21 @@ class QuotationCalculator
             return $out;
         };
 
+        // What the item offers as a choice, per row, next to its default.
+        $offered = [];
+        $section = '';
+        foreach ($standard as $row) {
+            $section = ($row['section'] ?? null) ?: $section;
+            foreach ($row['options'] ?? [] as $option) {
+                $offered[mb_strtolower($section.'|'.$row['name'])][] = $text((string) $option, $row['unit'] ?? null);
+            }
+        }
+
         $mine = $index($rows);
         $base = $index($standard);
         $changes = 0;
         foreach ($mine as $key => $value) {
-            $changes += (! array_key_exists($key, $base) || $base[$key] !== $value) ? 1 : 0;
+            $changes += (! array_key_exists($key, $base) || ($base[$key] !== $value && ! in_array($value, $offered[$key] ?? [], true))) ? 1 : 0;
         }
         foreach (array_keys($base) as $key) {
             $changes += array_key_exists($key, $mine) ? 0 : 1;

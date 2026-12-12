@@ -28,6 +28,8 @@ class ItemImportController extends Controller
 {
     public const MAX_EXCEL_BYTES = 10 * 1024 * 1024;
 
+    public const MAX_PICTURES = 60;
+
     public function __construct(
         private readonly SalesExecutiveContext $context,
         private readonly ItemImporter $importer,
@@ -41,7 +43,7 @@ class ItemImportController extends Controller
         $department = $this->context->department($request);
 
         return response()->json([
-            ...$this->importer->plan($department, $records, $mode, $this->canFixPrice($request)),
+            ...$this->importer->plan($department, $records, $mode, $this->canFixPrice($request), $this->pictures($request)),
             'sheets' => $sheets,
             'mode' => $mode,
         ]);
@@ -54,7 +56,7 @@ class ItemImportController extends Controller
         $department = $this->context->department($request);
         $user = $this->context->user($request);
 
-        $result = $this->importer->import($department, $user, $records, $mode, $this->canFixPrice($request));
+        $result = $this->importer->import($department, $user, $records, $mode, $this->canFixPrice($request), $this->pictures($request));
 
         app(RecordAuditLog::class)(
             'item.imported',
@@ -97,14 +99,15 @@ class ItemImportController extends Controller
 
         return $this->download(XlsxWriter::make([
             'Items' => [
-                ['Item name', 'Model / code', 'Category', 'Item type', 'Unit', 'Price', 'GST %', 'HSN / SAC', 'Description', 'Keywords', 'Fixed price', 'Max discount %'],
-                ['Fiber laser cutting machine 3 kW', 'FLC-3015', 'Laser cutting machine', 'Product', 'nos', 1850000, 18, '8456', 'Open-type fiber laser cutter', 'laser cutter fiber', 'No', null],
-                ['Water chiller', 'CH-3000', 'Accessory', 'Accessory', 'nos', 95000, 18, '8418', null, 'chiller cooling', 'No', null],
+                ['Item name', 'Model / code', 'Category', 'Item type', 'Unit', 'Price', 'GST %', 'HSN / SAC', 'Description', 'Keywords', 'Fixed price', 'Max discount %', 'Image'],
+                ['Fiber laser cutting machine', 'FLC-3015', 'Laser cutting machine', 'Product', 'nos', 1850000, 18, '8456', 'Open-type fiber laser cutter', 'laser cutter fiber', 'No', null, null],
+                ['Water chiller', 'CH-3000', 'Accessory', 'Accessory', 'nos', 95000, 18, '8418', null, 'chiller cooling', 'No', null, null],
             ],
             'Specs' => [
-                ['Item code', 'Section', 'Parameter', 'Value', 'Unit', 'Note', 'Key', 'Print'],
-                ['FLC-3015', 'Laser source', 'Laser power', '3', 'kW', null, 'Yes', 'Yes'],
-                ['FLC-3015', 'Machine', 'Working area', '3000 x 1500', 'mm', null, 'Yes', 'Yes'],
+                ['Item code', 'Section', 'Parameter', 'Value', 'Unit', 'Note', 'Key', 'Print', 'Options', 'Follows'],
+                ['FLC-3015', 'Laser source', 'Laser power', '3', 'kW', null, 'Yes', 'Yes', '3 | 4 | 6', null],
+                ['FLC-3015', 'Cutting capacity', 'Mild steel max thickness', '20', 'mm', null, 'No', 'Yes', '20 | 22 | 25', 'Laser power'],
+                ['FLC-3015', 'Machine', 'Working area', '3000 x 1500', 'mm', null, 'Yes', 'Yes', null, null],
             ],
             'Sub-products' => [
                 ['Main code', 'Sub code or name', 'Role', 'Label', 'Qty', 'Per main item', 'Price', 'GST %', 'Default on', 'Note'],
@@ -147,6 +150,36 @@ class ItemImportController extends Controller
     private function canFixPrice(Request $request): bool
     {
         return $this->context->canApprove($this->context->user($request), $this->context->department($request));
+    }
+
+    /**
+     * The picture files chosen with the file, by lower-case file name. The
+     * browser turns JPEG and WebP into PNG first; the image store re-draws
+     * every one and refuses anything that is not a readable picture.
+     *
+     * @return array<string, UploadedFile>
+     */
+    private function pictures(Request $request): array
+    {
+        $request->validate([
+            'pictures' => ['nullable', 'array', 'max:'.self::MAX_PICTURES],
+            'pictures.*' => ['file', 'max:4096', 'extensions:png,gif,bmp'],
+        ], [
+            'pictures.max' => 'Choose at most '.self::MAX_PICTURES.' pictures at a time.',
+            'pictures.*.max' => 'A picture can be at most 4 MB.',
+            'pictures.*.extensions' => 'Pictures must be PNG, GIF or BMP files.',
+        ]);
+
+        $files = [];
+        foreach ((array) $request->file('pictures', []) as $file) {
+            if ($file instanceof UploadedFile) {
+                $name = mb_strtolower($file->getClientOriginalName());
+                $files[$name] = $file;
+                $files[pathinfo($name, PATHINFO_FILENAME)] ??= $file;
+            }
+        }
+
+        return $files;
     }
 
     /**

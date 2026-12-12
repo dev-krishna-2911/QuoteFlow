@@ -105,6 +105,10 @@ import {
     subQuantity,
 } from '@/components/sales-executive/item-line';
 import { ItemPicker } from '@/components/sales-executive/item-picker';
+import {
+    LibraryItemPicker,
+    type PickedLine,
+} from '@/components/sales-executive/library-item-picker';
 import type { ItemSearchHit } from '@/components/sales-executive/item-picker';
 import {
     DEFAULT_LAYOUT,
@@ -831,6 +835,15 @@ export function QuotationForm({
                     : 'This item could not be added.',
             );
         }
+    };
+
+    // The item picker hands back a finished line: the chosen spec values,
+    // which specs print, the quantity and the price.
+    const addPickedMachine = (line: PickedLine) => {
+        form.setData('items', [
+            ...form.data.items.filter((item) => !isBlankLine(item)),
+            line,
+        ]);
     };
 
     // Import: the dialog returns the ticked rows, shown as "Add in one
@@ -3904,9 +3917,7 @@ export function QuotationForm({
                                                 item={item}
                                                 currency={currency}
                                                 errors={errors}
-                                                canRemove={
-                                                    form.data.items.length > 1
-                                                }
+                                                canRemove
                                                 money={money}
                                                 onChange={(patch) =>
                                                     setItem(index, patch)
@@ -4261,6 +4272,13 @@ export function QuotationForm({
                                           ]
                                         : [],
                                 )}
+                        </div>
+                        <div className="mt-4">
+                            <LibraryItemPicker
+                                currency={currency}
+                                lineRoom={lineRoom}
+                                onAdd={addPickedMachine}
+                            />
                         </div>
                         <datalist id="quotation-units">
                             {[
