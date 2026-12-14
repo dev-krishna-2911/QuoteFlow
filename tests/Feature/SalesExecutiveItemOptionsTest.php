@@ -123,8 +123,8 @@ test('item search filters by group, lists a whole group, and matches a spec on a
     $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['groups' => 1]))
         ->assertOk()
         ->assertJsonPath('groups', [
-            ['name' => 'Laser engraving machine', 'count' => 1],
-            ['name' => 'Metal laser cutting machine', 'count' => 1],
+            ['name' => 'Laser engraving machine', 'count' => 1, 'types' => ['product']],
+            ['name' => 'Metal laser cutting machine', 'count' => 1, 'types' => ['product']],
         ]);
 
     $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['category' => 'Laser engraving machine', 'limit' => 100]))
@@ -321,4 +321,202 @@ test('a spec is a price factor only when the imported prices are above zero', fu
         ->and($item->specRows->firstWhere('name', 'Size')->option_prices)->toEqual([0, 25])
         ->and($item->hasOptionPrices())->toBeTrue()
         ->and($item->startingPrice())->toBe(10.0);
+});
+
+test('the sample consumables import and can be listed by type', function () {
+    [$department, $executive] = soSetup();
+
+    $file = base_path('docs/import-samples/sltl/sltl-laser-consumables.csv');
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import'), [
+        'file' => new UploadedFile($file, 'consumables.csv', 'text/csv', null, true),
+        'mode' => 'skip',
+    ])->assertOk()->assertJsonPath('created', 6)->assertJsonPath('errors', 0);
+    Item::create(['department_id' => $department->id, 'name' => 'Machine', 'item_type' => 'product', 'price' => 1]);
+
+    $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['type' => 'consumable', 'limit' => 100]))
+        ->assertOk()->assertJsonCount(6, 'items');
+});
+
+test('one line can hide its picture, which is saved and kept from the customer link', function () {
+    [$department, $executive] = soSetup();
+
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'title' => 'Hidden picture', 'currency' => 'USD', 'assigned_to' => $executive->id,
+        'issue_date' => now()->toDateString(),
+        'customer_id' => Customer::create(['department_id' => $department->id, 'name' => 'Buyer'])->id,
+        'items' => [
+            ['line_type' => 'custom', 'name' => 'Shown', 'quantity' => 1, 'unit_price' => 5],
+            ['line_type' => 'custom', 'name' => 'Hidden', 'quantity' => 1, 'unit_price' => 5, 'hide_image' => true],
+        ],
+    ])->assertSessionHasNoErrors();
+
+    $lines = QuotationItem::query()->orderBy('id')->get();
+    expect($lines->pluck('hide_image')->all())->toBe([false, true]);
+});
+
+test('the sample price ranges import, and a quotation price must stay inside them', function () {
+    Storage::fake(QuotationImage::DISK);
+    [$department, $executive] = soSetup();
+
+    foreach (['sltl-laser-engraving-machines.zip', 'sltl-laser-consumables.zip'] as $name) {
+        $path = base_path('docs/import-samples/sltl/'.$name);
+        $this->actingAs($executive)->postJson(route('sales-executive.items.import'), [
+            'file' => new UploadedFile($path, $name, null, null, true),
+            'mode' => 'skip',
+        ])->assertOk()->assertJsonPath('errors', 0);
+    }
+
+    $neo = Item::query()->where('code', 'NEO')->with('specRows')->firstOrFail();
+    $picked = [['name' => 'Laser power', 'value' => '50', 'unit' => 'W'], ['name' => 'Stand', 'value' => 'With Table'], ['name' => 'Brand', 'value' => 'SLTL']];
+    $lens = Item::query()->where('code', 'LENS-FOCUS')->firstOrFail();
+
+    // 50 W with a table: 6300 + 350, between 5700 + 320 and 6900 + 380.
+    expect($neo->priceRange($picked))->toBe(['min' => 6020.0, 'max' => 7280.0])
+        ->and([(float) $lens->min_price, (float) $lens->max_price])->toBe([200.0, 240.0]);
+
+    $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['groups' => 1]))
+        ->assertOk()->assertJsonPath('types', ['consumable', 'product']);
+
+    $payload = fn (float $price, float $extra): array => [
+        'title' => 'Ranged', 'currency' => 'USD', 'issue_date' => now()->toDateString(), 'assigned_to' => $executive->id,
+        'customer_id' => Customer::firstOrCreate(['department_id' => $department->id, 'name' => 'Buyer'])->id,
+        'items' => [[
+            'line_type' => 'item', 'item_id' => $neo->id, 'quantity' => 1, 'unit_price' => $price, 'spec_rows' => $picked,
+            'extras' => [['child_item_id' => $lens->id, 'name' => $lens->name, 'unit_price' => $extra, 'chosen' => true]],
+        ]],
+    ];
+    $store = fn (float $price, float $extra) => $this->actingAs($executive)->post(route('sales-executive.quotations.store'), $payload($price, $extra));
+
+    $store(6000, 220)->assertSessionHasErrors('items.0.unit_price');
+    $store(7300, 220)->assertSessionHasErrors('items.0.unit_price');
+    $store(6500, 100)->assertSessionHasErrors('items.0.extras.0');
+    expect(QuotationItem::query()->count())->toBe(0);
+
+    // 6,500 less 10% is under the lowest price of 6,020.
+    $discounted = $payload(6500, 220);
+    $discounted['items'][0]['discount_percent'] = 10;
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), $discounted)
+        ->assertSessionHasErrors('items.0.discount_percent');
+
+    $store(6020, 240)->assertSessionHasNoErrors();
+    expect((float) QuotationItem::query()->where('item_id', $neo->id)->value('unit_price'))->toBe(6020.0)
+        // The consumable's picture is saved on its sub-line.
+        ->and(QuotationItem::query()->where('item_id', $lens->id)->value('image_id'))->toBe($lens->image_id)
+        ->and($lens->image_id)->not->toBeNull();
+
+    // A consumable's own picture can be kept off the quotation.
+    $hidden = $payload(6020, 240);
+    $hidden['title'] = 'Hidden extra';
+    $hidden['items'][0]['extras'][0]['hide_image'] = true;
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), $hidden)->assertSessionHasNoErrors();
+    expect(QuotationItem::query()->where('item_id', $lens->id)->latest('id')->firstOrFail()->hide_image)->toBeTrue();
+});
+
+test('a reopened quotation is given the price range of its items', function () {
+    [$department, $executive] = soSetup();
+    $item = Item::create(['department_id' => $department->id, 'name' => 'Lens', 'item_type' => 'consumable', 'price' => 220, 'min_price' => 200, 'max_price' => 240]);
+
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'title' => 'Range', 'currency' => 'USD', 'issue_date' => now()->toDateString(), 'assigned_to' => $executive->id,
+        'customer_id' => Customer::create(['department_id' => $department->id, 'name' => 'Buyer'])->id,
+        'items' => [['line_type' => 'item', 'item_id' => $item->id, 'name' => 'Lens', 'quantity' => 1, 'unit_price' => 210]],
+    ])->assertSessionHasNoErrors();
+
+    $quotation = QuotationItem::query()->firstOrFail()->quotation_id;
+    $this->actingAs($executive)->get(route('sales-executive.quotations.edit', $quotation))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->where('quotation.items.0.price_bounds.min', 200)
+            ->where('quotation.items.0.price_bounds.max', 240));
+});
+
+test('items are found by brand, their own or from the Brand spec, and it stays off the quotation', function () {
+    [$department, $executive] = soSetup();
+    $this->actingAs($executive)->post(route('sales-executive.items.store'), ['name' => 'Own', 'code' => 'OWN', 'brand' => 'Raytools', 'price' => 10])->assertSessionHasNoErrors();
+    $this->actingAs($executive)->post(route('sales-executive.items.store'), ['name' => 'Spec', 'price' => 10, 'spec_rows' => [['name' => 'Brand', 'value' => 'SLTL']]])->assertSessionHasNoErrors();
+
+    $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['groups' => 1]))
+        ->assertOk()->assertJsonPath('brands', ['Raytools', 'SLTL']);
+    $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['brand' => 'sltl']))
+        ->assertOk()->assertJsonCount(1, 'items')->assertJsonPath('items.0.name', 'Spec');
+    $this->actingAs($executive)->get(route('sales-executive.items.index', ['brand' => 'raytools']))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->where('brands', ['Raytools', 'SLTL'])
+            ->where('filters.brand', 'Raytools')
+            ->has('items', 1)
+            ->where('items.0.brand', 'Raytools'));
+    $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['q' => 'raytools']))
+        ->assertOk()->assertJsonPath('items.0.name', 'Own');
+
+    $item = Item::query()->where('code', 'OWN')->firstOrFail();
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'title' => 'Brand', 'currency' => 'USD', 'issue_date' => now()->toDateString(), 'assigned_to' => $executive->id,
+        'customer_id' => Customer::create(['department_id' => $department->id, 'name' => 'Buyer'])->id,
+        'items' => [['line_type' => 'item', 'item_id' => $item->id, 'name' => 'Own', 'quantity' => 1, 'unit_price' => 10]],
+    ])->assertSessionHasNoErrors();
+
+    expect(QuotationItem::query()->firstOrFail()->toJson())->not->toContain('Raytools');
+});
+
+test('a new item in a category starts with the fields that category uses', function () {
+    [, $executive] = soSetup();
+    foreach (['A' => ['Power', 'Area'], 'B' => ['Power', 'Area'], 'C' => ['Power', 'Rare']] as $name => $fields) {
+        $this->actingAs($executive)->post(route('sales-executive.items.store'), [
+            'name' => $name, 'category' => 'Markers', 'unit' => 'set', 'price' => 5,
+            'spec_rows' => array_map(fn (string $field): array => ['section' => 'Main', 'name' => $field, 'value' => '1', 'unit' => 'W'], $fields),
+        ])->assertSessionHasNoErrors();
+    }
+
+    $this->actingAs($executive)->get(route('sales-executive.items.create', ['category' => 'Markers']))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->where('categoryFormat.count', 3)
+            ->where('categoryFormat.unit', 'set')
+            // "Rare" is on one item of three, so it is left out.
+            ->has('categoryFormat.rows', 2)
+            ->where('categoryFormat.rows.0.name', 'Power')
+            ->missing('categoryFormat.rows.0.value'));
+});
+
+test('the sample brand choices find an item by any brand and price the chosen one', function () {
+    Storage::fake(QuotationImage::DISK);
+    [$department, $executive] = soSetup();
+    $path = base_path('docs/import-samples/sltl/sltl-laser-consumables.zip');
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import'), [
+        'file' => new UploadedFile($path, 'c.zip', 'application/zip', null, true), 'mode' => 'skip',
+    ])->assertOk()->assertJsonPath('errors', 0);
+
+    $lens = Item::query()->where('code', 'LENS-FOCUS')->with('specRows')->firstOrFail();
+    $b = [['name' => 'Brand', 'value' => 'Brand B']];
+    expect($lens->brands())->toBe(['SLTL', 'Brand B', 'Brand C'])
+        ->and($lens->priceFor($b))->toBeGreaterThan($lens->priceFor([['name' => 'Brand', 'value' => 'SLTL']]));
+
+    $this->actingAs($executive)->getJson(route('sales-executive.items.search', ['brand' => 'brand c', 'limit' => 100]))
+        ->assertOk()->assertJsonCount(6, 'items');
+
+    $store = fn (float $price) => $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'title' => 'Brand price', 'currency' => 'USD', 'issue_date' => now()->toDateString(), 'assigned_to' => $executive->id,
+        'customer_id' => Customer::firstOrCreate(['department_id' => $department->id, 'name' => 'Buyer'])->id,
+        'items' => [['line_type' => 'item', 'item_id' => $lens->id, 'name' => $lens->name, 'quantity' => 1, 'unit_price' => $price, 'spec_rows' => $b]],
+    ]);
+    // Brand B's lowest price is above the SLTL lowest price.
+    $store($lens->priceRange($b)['min'] - 1)->assertSessionHasErrors('items.0.unit_price');
+    $store($lens->priceRange($b)['min'])->assertSessionHasNoErrors();
+
+    // The same brand choice on a consumable added under another item.
+    $machine = Item::create(['department_id' => $department->id, 'name' => 'Machine', 'item_type' => 'product', 'price' => 100]);
+    $under = fn (string $brand, float $price) => $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'title' => 'Under', 'currency' => 'USD', 'issue_date' => now()->toDateString(), 'assigned_to' => $executive->id,
+        'customer_id' => Customer::query()->value('id'),
+        'items' => [['line_type' => 'item', 'item_id' => $machine->id, 'name' => 'Machine', 'quantity' => 1, 'unit_price' => 100,
+            'extras' => [['child_item_id' => $lens->id, 'name' => $lens->name, 'unit_price' => $price, 'chosen' => true, 'brand' => $brand]]]],
+    ]);
+    $range = $lens->priceRange($b);
+    $under('Nobody', $range['min'])->assertSessionHasErrors('items.0.extras.0');
+    $under('Brand B', $range['max'] + 1)->assertSessionHasErrors('items.0.extras.0');
+    $under('Brand B', $range['max'])->assertSessionHasNoErrors();
+
+    $sub = QuotationItem::query()->where('item_id', $lens->id)->whereNotNull('parent_id')->firstOrFail();
+    expect($sub->description)->toBe('Brand: Brand B');
 });

@@ -23,6 +23,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -48,6 +49,8 @@ class ItemController extends Controller
         $search = mb_substr($request->string('search')->toString(), 0, 200);
         $category = $request->string('category')->toString();
         $type = $request->string('type')->toString();
+        $brand = mb_strtolower(trim(mb_substr($request->string('brand')->toString(), 0, 80)));
+        $brands = $this->brands($department);
         $archived = $request->boolean('archived');
         $incomplete = $request->boolean('incomplete');
         $parsed = $this->library->parseSearch($search);
@@ -64,6 +67,7 @@ class ItemController extends Controller
 
         $items = $query->limit(Item::MAX_ITEMS)->get()
             ->filter(fn (Item $item): bool => $this->library->matchesSpecs($item, $parsed['filters']))
+            ->filter(fn (Item $item): bool => $brand === '' || $item->hasBrand($brand))
             ->map(fn (Item $item): array => $this->row($item))
             ->filter(fn (array $row): bool => ! $incomplete || $row['incomplete'])
             ->values();
@@ -74,8 +78,10 @@ class ItemController extends Controller
             'templatesCount' => SpecTemplate::query()->where('department_id', $department->id)->count(),
             'categories' => $this->categories($department),
             'categoryCounts' => Item::query()->where('department_id', $department->id)->whereNotNull('category')->selectRaw('category, count(*) as total')->groupBy('category')->pluck('total', 'category')->map(fn ($total): int => (int) $total)->all(),
+            'brands' => $brands,
             'types' => Item::TYPES,
-            'filters' => ['search' => $search, 'category' => $category, 'type' => $type, 'archived' => $archived, 'incomplete' => $incomplete],
+            // The brand as it is spelled in the list, so the box shows it.
+            'filters' => ['search' => $search, 'category' => $category, 'brand' => collect($brands)->first(fn (string $name): bool => mb_strtolower($name) === $brand) ?? '', 'type' => $type, 'archived' => $archived, 'incomplete' => $incomplete],
             'specFilters' => array_column($parsed['filters'], 'label'),
             'abilities' => [
                 'manage' => $this->canManage($request),
@@ -309,17 +315,21 @@ class ItemController extends Controller
         $parsed = $this->library->parseSearch($search);
         $category = mb_substr($request->string('category')->toString(), 0, 80);
         $limit = min(100, max(1, $request->integer('limit', 20)));
+        $type = $request->string('type')->toString();
+        $brand = mb_strtolower(trim(mb_substr($request->string('brand')->toString(), 0, 80)));
 
         $query = Item::query()
             ->where('department_id', $department->id)
             ->whereNull('archived_at')
             ->when($category !== '', fn (Builder $q) => $q->where('category', $category))
+            ->when(isset(Item::TYPES[$type]), fn (Builder $q) => $q->where('item_type', $type))
             ->with(['specRows', 'subProducts', 'image'])
             ->orderBy('name');
         $this->library->applyWords($query, $parsed['words']);
 
-        $items = $query->limit(300)->get()
+        $items = $query->limit($brand === '' ? 300 : Item::MAX_ITEMS)->get()
             ->filter(fn (Item $item): bool => $this->library->matchesSpecs($item, $parsed['filters']))
+            ->filter(fn (Item $item): bool => $brand === '' || $item->hasBrand($brand))
             ->take($limit)
             ->map(fn (Item $item): array => [
                 ...$this->row($item),
@@ -348,24 +358,35 @@ class ItemController extends Controller
         }
 
         // The groups (item categories) with how many items each holds, for the quotation's group list.
-        $groups = $request->boolean('groups')
+        // Only the types that were actually added are offered to choose from.
+        $facets = $request->boolean('groups')
             ? Item::query()
                 ->where('department_id', $department->id)
                 ->whereNull('archived_at')
-                ->whereNotNull('category')
-                ->selectRaw('category, count(*) as total')
-                ->groupBy('category')
+                ->selectRaw('category, item_type, count(*) as total')
+                ->groupBy('category', 'item_type')
                 ->orderBy('category')
+                ->toBase()
                 ->get()
-                ->map(fn (Item $row): array => ['name' => (string) $row->category, 'count' => (int) $row->getAttribute('total')])
-                ->all()
-            : [];
+            : collect();
+        $groups = $facets->whereNotNull('category')
+            ->groupBy('category')
+            ->map(fn (Collection $rows, int|string $name): array => [
+                'name' => (string) $name,
+                'count' => (int) $rows->sum('total'),
+                'types' => $rows->pluck('item_type')->values()->all(),
+            ])->values()->all();
+
+        // The brands to find by, one spelling of each.
+        $brands = $request->boolean('groups') ? $this->brands($department) : [];
 
         return response()->json([
             'items' => $items,
+            'brands' => $brands,
             'products' => $products,
             'filters' => array_column($parsed['filters'], 'label'),
             'groups' => $groups,
+            'types' => $facets->pluck('item_type')->unique()->values()->all(),
         ]);
     }
 
@@ -375,6 +396,108 @@ class ItemController extends Controller
         $this->ensureDepartment($request, $item);
 
         return response()->json($this->library->payload($item));
+    }
+
+    /**
+     * The brands of the department's items, one spelling of each.
+     *
+     * @return list<string>
+     */
+    private function brands(Department $department): array
+    {
+        return array_values(Item::query()
+            ->where('department_id', $department->id)
+            ->whereNull('archived_at')
+            ->with('specRows')
+            ->get()
+            ->flatMap(fn (Item $item): array => $item->brands())
+            ->filter()
+            ->unique(fn (string $name): string => mb_strtolower($name))
+            ->sort(SORT_NATURAL | SORT_FLAG_CASE)
+            ->all());
+    }
+
+    /**
+     * The shape of the items already in a category: the spec fields at least
+     * half of them have (no values), and their usual type, unit and brand.
+     *
+     * @return array{count: int, item_type: ?string, unit: ?string, brand: ?string, rows: list<array{section: string, name: string, unit: string, is_key: bool, is_printed: bool}>}|null
+     */
+    private function categoryFormat(Department $department, string $category): ?array
+    {
+        if ($category === '') {
+            return null;
+        }
+
+        $items = Item::query()
+            ->where('department_id', $department->id)
+            ->whereNull('archived_at')
+            ->where('category', $category)
+            ->with('specRows')
+            ->orderBy('id')
+            ->get();
+        if ($items->isEmpty()) {
+            return null;
+        }
+
+        $fields = [];
+        // The fullest item first, so its order of fields is the one kept.
+        foreach ($items->sortByDesc(fn (Item $item): int => $item->specRows->count()) as $item) {
+            $section = '';
+            $seen = [];
+            foreach ($item->specRows as $row) {
+                $section = trim((string) $row->section) ?: $section;
+                $key = mb_strtolower(trim($row->name));
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $fields[$key] ??= ['section' => $section, 'name' => $row->name, 'units' => [], 'count' => 0, 'key' => 0, 'printed' => 0];
+                $fields[$key]['count']++;
+                $fields[$key]['units'][] = (string) $row->unit;
+                $fields[$key]['key'] += $row->is_key ? 1 : 0;
+                $fields[$key]['printed'] += $row->is_printed ? 1 : 0;
+            }
+        }
+
+        // The most common value; null when there is none.
+        $usual = function (array $values): ?string {
+            $value = collect($values)->filter()->countBy()->sortDesc()->keys()->first();
+
+            // A numeric unit comes back as an int array key.
+            return $value === null ? null : (string) $value;
+        };
+        $half = $items->count() / 2;
+        $rows = [];
+        $keys = 0;
+        foreach ($fields as $field) {
+            if ($field['count'] < $half) {
+                continue;
+            }
+            $isKey = $keys < Item::MAX_KEY_SPECS && $field['count'] < $field['key'] * 2;
+            $keys += $isKey ? 1 : 0;
+            $rows[] = [
+                'section' => $field['section'],
+                'name' => $field['name'],
+                'unit' => (string) $usual($field['units']),
+                'is_key' => $isKey,
+                'is_printed' => $field['count'] <= $field['printed'] * 2,
+            ];
+        }
+
+        // Fields of one section sit together.
+        $order = array_flip(array_values(array_unique(array_column($rows, 'section'))));
+        usort($rows, fn (array $a, array $b): int => $order[$a['section']] <=> $order[$b['section']]);
+
+        $brands = $items->flatMap(fn (Item $item): array => $item->brands())->unique();
+
+        return [
+            'count' => $items->count(),
+            'item_type' => $usual($items->pluck('item_type')->all()),
+            'unit' => $usual($items->pluck('unit')->all()),
+            'brand' => $brands->count() === 1 ? (string) $brands->first() : null,
+            'rows' => $rows,
+        ];
     }
 
     private function editor(Request $request, ?Item $item, ?Item $variantOf = null): Response
@@ -424,6 +547,10 @@ class ItemController extends Controller
             'categories' => $this->categories($department),
             'types' => Item::TYPES,
             'labels' => ItemSubProduct::LABELS,
+            // A new item in a category starts with the fields its items use.
+            'categoryFormat' => $item === null && $variantOf === null
+                ? $this->categoryFormat($department, $request->string('category')->toString())
+                : null,
             'defaults' => [
                 'category' => $request->string('category')->toString(),
                 'type' => $request->string('type')->toString(),
@@ -446,6 +573,7 @@ class ItemController extends Controller
             'name' => $item->name,
             'code' => $item->code,
             'category' => $item->category,
+            'brand' => implode(' / ', $item->brands()) ?: null,
             'item_type' => $item->item_type,
             'type_label' => Item::TYPES[$item->item_type] ?? $item->item_type,
             'unit' => $item->unit,
@@ -456,6 +584,8 @@ class ItemController extends Controller
             'image_url' => $item->image_id === null ? null : route('sales-executive.quotation-images.show', $item->image_id),
             'key_specs' => $item->keySpecs(),
             'price_from' => $item->startingPrice(),
+            'price_bounds' => $item->priceBounds(),
+            'brand_choice' => $item->brandChoice(),
             'specs_filled' => $filled,
             'specs_total' => $rows,
             'included' => $included,

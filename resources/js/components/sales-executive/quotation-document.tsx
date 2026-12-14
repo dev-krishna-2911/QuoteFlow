@@ -55,6 +55,8 @@ export type QuotationDocumentItem = Omit<
     tax_rate: number;
     line_total: number;
     image_url?: string | null;
+    /** This line's picture is left off the quotation. */
+    hide_image?: boolean;
 };
 
 export type QuotationDocumentCharge = {
@@ -565,6 +567,7 @@ export function QuotationDocument({
                                                                 </span>
                                                             )}
                                                             {showImages &&
+                                                                !item.hide_image &&
                                                                 item.image_url && (
                                                                     <img
                                                                         src={

@@ -16,13 +16,15 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $unit
  * @property list<string>|null $options
  * @property list<float>|null $option_prices
+ * @property list<float>|null $option_min_prices
+ * @property list<float>|null $option_max_prices
  * @property string|null $follows
  * @property string|null $note
  * @property bool $is_key
  * @property bool $is_printed
  * @property int $sort_order
  */
-#[Fillable(['item_id', 'section', 'name', 'value', 'unit', 'options', 'option_prices', 'follows', 'note', 'is_key', 'is_printed', 'sort_order'])]
+#[Fillable(['item_id', 'section', 'name', 'value', 'unit', 'options', 'option_prices', 'option_min_prices', 'option_max_prices', 'follows', 'note', 'is_key', 'is_printed', 'sort_order'])]
 class ItemSpecRow extends Model
 {
     public $timestamps = false;
@@ -42,6 +44,6 @@ class ItemSpecRow extends Model
 
     protected function casts(): array
     {
-        return ['is_key' => 'boolean', 'is_printed' => 'boolean', 'options' => 'array', 'option_prices' => 'array'];
+        return ['is_key' => 'boolean', 'is_printed' => 'boolean', 'options' => 'array', 'option_prices' => 'array', 'option_min_prices' => 'array', 'option_max_prices' => 'array'];
     }
 }

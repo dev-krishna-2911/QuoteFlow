@@ -29,6 +29,7 @@ use Illuminate\Support\Carbon;
  * @property int $spec_changes
  * @property string|null $item_category
  * @property bool $attach_datasheet
+ * @property bool $hide_image
  * @property list<int>|null $datasheet
  * @property int|null $group_id
  * @property int|null $image_id
@@ -54,7 +55,7 @@ use Illuminate\Support\Carbon;
     'currency', 'unit', 'unit_price', 'quantity', 'discount_percent', 'tax_rate',
     'line_subtotal', 'line_discount', 'line_tax', 'line_total',
     'item_id', 'item_version', 'line_role', 'parent_id', 'is_chosen', 'follows_main', 'per_main', 'sub_label', 'note',
-    'fixed_price', 'spec_rows', 'spec_standard', 'spec_changes', 'item_category', 'attach_datasheet', 'datasheet',
+    'fixed_price', 'spec_rows', 'spec_standard', 'spec_changes', 'item_category', 'attach_datasheet', 'datasheet', 'hide_image',
 ])]
 class QuotationItem extends Model
 {
@@ -94,6 +95,7 @@ class QuotationItem extends Model
             'spec_standard' => 'array',
             'spec_changes' => 'integer',
             'attach_datasheet' => 'boolean',
+            'hide_image' => 'boolean',
             'datasheet' => 'array',
         ];
     }

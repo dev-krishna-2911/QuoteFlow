@@ -1159,7 +1159,7 @@ class QuotationController extends Controller
                         'currency', 'unit', 'unit_price', 'quantity', 'discount_percent',
                         'tax_rate', 'line_subtotal', 'line_discount', 'line_tax', 'line_total',
                         'item_id', 'item_version', 'line_role', 'is_chosen', 'follows_main', 'per_main', 'sub_label',
-                        'note', 'fixed_price', 'spec_rows', 'spec_standard', 'spec_changes', 'item_category', 'attach_datasheet', 'datasheet',
+                        'note', 'fixed_price', 'spec_rows', 'spec_standard', 'spec_changes', 'item_category', 'attach_datasheet', 'datasheet', 'hide_image',
                     ]),
                     // Sub-lines are saved after their main line, so the parent is already copied.
                     'parent_id' => $item->parent_id === null ? null : ($lineMap[$item->parent_id] ?? null),
@@ -1387,6 +1387,7 @@ class QuotationController extends Controller
             'items.*.quantity' => ['required', 'integer', 'min:1', 'max:'.QuotationCalculator::MAX_QUANTITY],
             'items.*.group_key' => ['nullable', 'string', 'max:40'],
             'items.*.image_id' => ['nullable', 'integer'],
+            'items.*.hide_image' => ['nullable', 'boolean'],
             'groups.*.image_id' => ['nullable', 'integer'],
             'hide_images' => ['sometimes', 'boolean'],
             'show_comparison' => ['sometimes', 'boolean'],
@@ -1470,7 +1471,7 @@ class QuotationController extends Controller
                     'spec_rows' => $sub('spec_rows'),
                     'attach_datasheet' => filter_var($item['attach_datasheet'] ?? false, FILTER_VALIDATE_BOOLEAN),
                     'included' => array_map(fn (array $row): array => array_intersect_key($row, array_flip(['child_item_id', 'product_id', 'name', 'per_main', 'follows_main', 'label', 'unit', 'note'])), $sub('included')),
-                    'extras' => array_map(fn (array $row): array => array_intersect_key($row, array_flip(['child_item_id', 'product_id', 'name', 'per_main', 'follows_main', 'label', 'unit', 'note', 'unit_price', 'tax_rate', 'chosen'])), $sub('extras')),
+                    'extras' => array_map(fn (array $row): array => array_intersect_key($row, array_flip(['child_item_id', 'product_id', 'name', 'per_main', 'follows_main', 'label', 'unit', 'note', 'unit_price', 'tax_rate', 'chosen', 'hide_image', 'brand'])), $sub('extras')),
                 ];
 
                 continue;
@@ -1541,7 +1542,7 @@ class QuotationController extends Controller
      *     1: array<string, mixed>,
      *     2: User,
      *     3: array{lines: list<array<string, mixed>>, charges: list<array<string, mixed>>, subtotal: float, discount_total: float, additional_charges_total: float, additional_tax_total: float, tax_total: float, total: float},
-     *     4: array{groups: array<string, string>, lineKeys: list<?string>, lineImages?: list<?int>, groupImages?: array<string, ?int>}
+     *     4: array{groups: array<string, string>, lineKeys: list<?string>, lineImages?: list<?int>, hiddenImages?: list<bool>, groupImages?: array<string, ?int>}
      * }
      */
     private function prepareDraft(Request $request, Department $department, ?Quotation $existing = null): array
@@ -1935,7 +1936,7 @@ class QuotationController extends Controller
      * of each line, in the same order as the submitted items. A line naming
      * an unknown group is rejected.
      *
-     * @return array{groups: array<string, string>, lineKeys: list<?string>, lineImages?: list<?int>, groupImages?: array<string, ?int>}
+     * @return array{groups: array<string, string>, lineKeys: list<?string>, lineImages?: list<?int>, hiddenImages?: list<bool>, groupImages?: array<string, ?int>}
      */
     private function normalizeGroups(mixed $groups, mixed $items): array
     {
@@ -1972,12 +1973,13 @@ class QuotationController extends Controller
      * The picture of each line (same order as the items) and of each group
      * (by group key). Every picture must belong to the user's department.
      *
-     * @return array{lineImages: list<?int>, groupImages: array<string, ?int>}
+     * @return array{lineImages: list<?int>, hiddenImages: list<bool>, groupImages: array<string, ?int>}
      */
     private function normalizeImages(mixed $groups, mixed $items, Department $department): array
     {
         $wanted = [];
         $lineImages = [];
+        $hiddenImages = [];
         $groupImages = [];
 
         foreach (is_array($items) ? array_values($items) : [] as $index => $item) {
@@ -1987,6 +1989,7 @@ class QuotationController extends Controller
 
             $id = isset($item['image_id']) && $item['image_id'] !== '' ? (int) $item['image_id'] : null;
             $lineImages[] = $id;
+            $hiddenImages[] = filter_var($item['hide_image'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
             if ($id !== null) {
                 $wanted["items.$index.image_id"] = $id;
@@ -2022,7 +2025,7 @@ class QuotationController extends Controller
             }
         }
 
-        return ['lineImages' => $lineImages, 'groupImages' => $groupImages];
+        return ['lineImages' => $lineImages, 'hiddenImages' => $hiddenImages, 'groupImages' => $groupImages];
     }
 
     /**
@@ -2031,7 +2034,7 @@ class QuotationController extends Controller
      * saved. Groups never change any amount.
      *
      * @param  array<string, mixed>  $calculation
-     * @param  array{groups: array<string, string>, lineKeys: list<?string>, lineImages?: list<?int>, groupImages?: array<string, ?int>}  $grouping
+     * @param  array{groups: array<string, string>, lineKeys: list<?string>, lineImages?: list<?int>, hiddenImages?: list<bool>, groupImages?: array<string, ?int>}  $grouping
      */
     private function syncLines(Quotation $quotation, Department $department, array $calculation, array $grouping = ['groups' => [], 'lineKeys' => []]): void
     {
@@ -2086,6 +2089,7 @@ class QuotationController extends Controller
                 ...$line,
                 'group_id' => $groupId,
                 'image_id' => $grouping['lineImages'][$index] ?? null,
+                'hide_image' => $grouping['hiddenImages'][$index] ?? false,
             ]);
 
             // Included and optional sub-lines print under their main item, in the same group.
@@ -2522,11 +2526,12 @@ class QuotationController extends Controller
         $imageUrl ??= $this->imageUrl(...);
         $own = $viewer instanceof User && $quotation->isOwnedBy($viewer->id);
         // Versions of the library items on this draft now, for "Update this line" (A10).
-        $itemIds = $quotation->items->where('line_role', QuotationItem::ROLE_MAIN)->pluck('item_id')->filter()->unique()->values()->all();
+        $itemIds = $quotation->items->pluck('item_id')->filter()->unique()->values()->all();
         $currentItems = $itemIds === [] ? collect() : Item::query()
             ->where('department_id', $quotation->department_id)
             ->whereIn('id', $itemIds)
-            ->get(['id', 'version', 'max_discount_percent'])
+            ->with('specRows')
+            ->get()
             ->keyBy('id');
         $pending = $quotation->status === Quotation::STATUS_PENDING_APPROVAL;
 
@@ -2631,11 +2636,15 @@ class QuotationController extends Controller
                 'sub_label' => $item->sub_label,
                 'note' => $item->note,
                 'fixed_price' => $item->fixed_price,
+                // The range allowed today, which the server checks on saving.
+                'price_bounds' => $item->item_id === null ? null : $currentItems->get($item->item_id)?->priceBounds(),
+                'brand_choice' => $item->item_id === null ? null : $currentItems->get($item->item_id)?->brandChoice(),
                 'spec_rows' => $item->spec_rows ?? [],
                 'spec_standard' => $item->spec_standard,
                 'spec_changes' => $item->spec_changes,
                 'item_category' => $item->item_category,
                 'attach_datasheet' => $item->attach_datasheet,
+                'hide_image' => $item->hide_image,
                 'datasheet_urls' => array_map(fn (int $id): string => $imageUrl($id), $item->datasheet ?? []),
                 'group_id' => $item->group_id,
                 'image_id' => $item->image_id,

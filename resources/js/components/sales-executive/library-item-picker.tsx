@@ -7,6 +7,12 @@ import {
     setsPrice,
     type LibraryItem,
 } from '@/components/sales-executive/item-line';
+import { brandRow } from '@/components/sales-executive/brand-choice';
+import {
+    outsideRange,
+    priceRange,
+    PriceRangeHint,
+} from '@/components/sales-executive/price-range';
 import {
     SearchSelect,
     type SelectOption,
@@ -17,7 +23,7 @@ import { Input } from '@/components/ui/input';
 import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-type Group = { name: string; count: number };
+type Group = { name: string; count: number; types: string[] };
 
 /** One item of /sales-executive/items/search. */
 type Machine = {
@@ -30,12 +36,58 @@ type Machine = {
     image_url?: string | null;
 };
 
-type SearchResult = { items: Machine[]; groups: Group[] };
+type SearchResult = {
+    items: Machine[];
+    groups: Group[];
+    types: string[];
+    brands: string[];
+};
+
+/** The values with one choice picked, and the specs that follow it moved too. */
+function withChoice(
+    item: LibraryItem,
+    values: string[],
+    index: number,
+    next: string,
+): string[] {
+    const changed = item.spec_rows[index];
+    const copy = [...values];
+    copy[index] = next;
+
+    // The specs that go along with this one move to the same position.
+    const position = (changed.options ?? []).indexOf(next);
+
+    if (position >= 0) {
+        item.spec_rows.forEach((row, other) => {
+            const mine = row.options ?? [];
+
+            if (
+                other !== index &&
+                row.follows &&
+                row.follows.toLowerCase() === changed.name.toLowerCase() &&
+                mine.length === (changed.options ?? []).length
+            ) {
+                copy[other] = mine[position];
+            }
+        });
+    }
+
+    return copy;
+}
 
 /** The quotation line the picker hands back, ready for the form. */
 export type PickedLine = ReturnType<typeof lineFromItem>;
 
 const MAX_QTY = 100000;
+
+/** The item types of the library (Item::TYPES). */
+const ITEM_TYPES: SelectOption[] = [
+    { value: 'product', label: 'Product' },
+    { value: 'accessory', label: 'Accessory' },
+    { value: 'spare_part', label: 'Spare part' },
+    { value: 'consumable', label: 'Consumable' },
+    { value: 'service', label: 'Service' },
+];
 
 async function searchItems(
     params: Record<string, string>,
@@ -54,7 +106,12 @@ async function searchItems(
 
     const json = (await response.json()) as Partial<SearchResult>;
 
-    return { items: json.items ?? [], groups: json.groups ?? [] };
+    return {
+        items: json.items ?? [],
+        groups: json.groups ?? [],
+        types: json.types ?? [],
+        brands: json.brands ?? [],
+    };
 }
 
 const words = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean);
@@ -81,7 +138,11 @@ export function LibraryItemPicker({
     onAdd: (line: PickedLine) => void;
 }) {
     const [groups, setGroups] = useState<Group[]>([]);
+    const [types, setTypes] = useState<string[]>([]);
+    const [brands, setBrands] = useState<string[]>([]);
+    const [brand, setBrand] = useState<string | null>(null);
     const [group, setGroup] = useState<string | null>(null);
+    const [type, setType] = useState<string | null>(null);
     const [machines, setMachines] = useState<Machine[]>([]);
     const [machinesState, setMachinesState] = useState<
         'loading' | 'ready' | 'error'
@@ -117,6 +178,8 @@ export function LibraryItemPicker({
         void searchItems({ groups: '1', limit: '1' })
             .then((result) => {
                 setGroups(result.groups);
+                setTypes(result.types);
+                setBrands(result.brands);
 
                 if (result.groups.length === 1) {
                     setGroup(result.groups[0].name);
@@ -133,6 +196,8 @@ export function LibraryItemPicker({
         void searchItems({
             limit: '100',
             ...(group ? { category: group } : {}),
+            ...(type ? { type } : {}),
+            ...(brand ? { brand } : {}),
         })
             .then((result) => {
                 if (id === machineRequest.current) {
@@ -145,7 +210,7 @@ export function LibraryItemPicker({
                     setMachinesState('error');
                 }
             });
-    }, [group]);
+    }, [group, type, brand]);
 
     // Find by a specification: "fiber 3 kw", "power >= 6 kw".
     useEffect(() => {
@@ -200,7 +265,23 @@ export function LibraryItemPicker({
                 }
 
                 setItem(library);
-                setValues(library.spec_rows.map((row) => row.value ?? ''));
+                let start = library.spec_rows.map((row) => row.value ?? '');
+                // Filtering by a brand starts the item on that brand.
+                const row = brandRow(library.spec_rows);
+                const wanted = row?.options?.find(
+                    (option) => option.toLowerCase() === brand?.toLowerCase(),
+                );
+
+                if (row && wanted) {
+                    start = withChoice(
+                        library,
+                        start,
+                        library.spec_rows.indexOf(row),
+                        wanted,
+                    );
+                }
+
+                setValues(start);
                 setShown(library.spec_rows.map((row) => row.is_printed));
                 setExtrasChosen(
                     library.sub_products
@@ -221,10 +302,19 @@ export function LibraryItemPicker({
             });
     }, [machineId]);
 
-    const groupOptions: SelectOption[] = groups.map((entry) => ({
+    // Only the types that were added to the library are offered.
+    const typeOptions = ITEM_TYPES.filter((entry) =>
+        types.includes(entry.value),
+    );
+    const shownGroups = type
+        ? groups.filter((entry) => entry.types.includes(type))
+        : groups;
+    const groupOptions: SelectOption[] = shownGroups.map((entry) => ({
         value: entry.name,
         label: entry.name,
-        hint: `${entry.count} item${entry.count === 1 ? '' : 's'}`,
+        hint: type
+            ? undefined
+            : `${entry.count} item${entry.count === 1 ? '' : 's'}`,
     }));
 
     const machineOptions: SelectOption[] = machines.map((machine) => ({
@@ -333,33 +423,9 @@ export function LibraryItemPicker({
     );
 
     const setValue = (index: number, next: string) => {
-        if (!item) {
-            return;
+        if (item) {
+            setValues(withChoice(item, values, index, next));
         }
-
-        const changed = item.spec_rows[index];
-        const copy = [...values];
-        copy[index] = next;
-
-        // The specs that go along with this one move to the same position.
-        const position = (changed.options ?? []).indexOf(next);
-
-        if (position >= 0) {
-            item.spec_rows.forEach((row, other) => {
-                const mine = row.options ?? [];
-
-                if (
-                    other !== index &&
-                    row.follows &&
-                    row.follows.toLowerCase() === changed.name.toLowerCase() &&
-                    mine.length === (changed.options ?? []).length
-                ) {
-                    copy[other] = mine[position];
-                }
-            });
-        }
-
-        setValues(copy);
     };
 
     const reset = () => {
@@ -393,8 +459,19 @@ export function LibraryItemPicker({
         priceNumber === null || (priceNumber >= 0 && !isNaN(priceNumber));
     const shownCount = shown.filter(Boolean).length;
 
+    const range = item
+        ? priceRange(
+              item.price_bounds,
+              item.spec_rows.map((row, index) => ({
+                  name: row.name,
+                  value: values[index] ?? '',
+              })),
+          )
+        : null;
+    const inRange = priceNumber === null || !outsideRange(range, priceNumber);
+
     const add = () => {
-        if (!item || !quantityOk || !priceOk || lineRoom <= 0) {
+        if (!item || !quantityOk || !priceOk || !inRange || lineRoom <= 0) {
             return;
         }
 
@@ -453,7 +530,49 @@ export function LibraryItemPicker({
                 </p>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div
+                className={cn(
+                    'grid gap-3',
+                    typeOptions.length > 1
+                        ? 'sm:grid-cols-3'
+                        : 'sm:grid-cols-2',
+                )}
+            >
+                {typeOptions.length > 1 ? (
+                    <div className="flex flex-col gap-1.5">
+                        <label
+                            htmlFor="machine-type"
+                            className="text-xs font-medium text-slate-700"
+                        >
+                            Type
+                        </label>
+                        <SearchSelect
+                            id="machine-type"
+                            ariaLabel="Type"
+                            options={typeOptions}
+                            value={type}
+                            placeholder="All types"
+                            searchPlaceholder="Type to search…"
+                            emptyText="No type matches."
+                            clearable
+                            onChange={(next) => {
+                                setType(next);
+
+                                // A group without this type would show nothing.
+                                const current = groups.find(
+                                    (entry) => entry.name === group,
+                                );
+
+                                if (next && !current?.types.includes(next)) {
+                                    setGroup(null);
+                                }
+
+                                setMachineId(null);
+                                setNotice(null);
+                            }}
+                        />
+                    </div>
+                ) : null}
                 <div className="flex flex-col gap-1.5">
                     <label
                         htmlFor="machine-group"
@@ -494,7 +613,7 @@ export function LibraryItemPicker({
                             machinesState === 'loading'
                                 ? 'Loading items…'
                                 : machines.length === 0
-                                  ? 'No items in this group yet'
+                                  ? 'No items match these filters'
                                   : `Choose an item (${machines.length})`
                         }
                         searchPlaceholder="Type a name, model or spec…"
@@ -507,6 +626,39 @@ export function LibraryItemPicker({
                     />
                 </div>
             </div>
+
+            {brands.length > 0 ? (
+                <div className="flex flex-col gap-1.5 sm:max-w-xs">
+                    <label
+                        htmlFor="machine-brand"
+                        className="text-xs font-medium text-slate-700"
+                    >
+                        Brand{' '}
+                        <span className="font-normal text-slate-500">
+                            (optional)
+                        </span>
+                    </label>
+                    <SearchSelect
+                        id="machine-brand"
+                        ariaLabel="Brand"
+                        options={brands.map((name) => ({
+                            value: name,
+                            label: name,
+                        }))}
+                        value={brand}
+                        placeholder="All brands"
+                        searchPlaceholder="Type a brand…"
+                        emptyText="No brand matches."
+                        clearable
+                        onChange={(next) => {
+                            setBrand(next);
+                            setGroup(null);
+                            setMachineId(null);
+                            setNotice(null);
+                        }}
+                    />
+                </div>
+            ) : null}
 
             {machinesState === 'error' ? (
                 <p role="alert" className="text-sm text-red-600">
@@ -668,6 +820,46 @@ export function LibraryItemPicker({
                                     }
                                 />
                             </div>
+                            {(() => {
+                                const row = brandRow(item.spec_rows);
+
+                                if (!row) {
+                                    return null;
+                                }
+
+                                const index = item.spec_rows.indexOf(row);
+
+                                return (
+                                    <div className="flex w-40 flex-col gap-1">
+                                        <label
+                                            htmlFor="machine-item-brand"
+                                            className="text-xs font-medium text-slate-700"
+                                        >
+                                            Brand
+                                        </label>
+                                        <select
+                                            id="machine-item-brand"
+                                            className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-900 focus-visible:border-blue-500 focus-visible:ring-[3px] focus-visible:ring-blue-500/20 focus-visible:outline-none"
+                                            value={values[index] ?? ''}
+                                            onChange={(event) =>
+                                                setValue(
+                                                    index,
+                                                    event.target.value,
+                                                )
+                                            }
+                                        >
+                                            {row.options?.map((option) => (
+                                                <option
+                                                    key={option}
+                                                    value={option}
+                                                >
+                                                    {option}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                );
+                            })()}
                             <div className="flex w-36 flex-col gap-1">
                                 <label
                                     htmlFor="machine-price"
@@ -706,6 +898,16 @@ export function LibraryItemPicker({
                             </div>
                         </div>
                     </div>
+
+                    <PriceRangeHint
+                        range={range}
+                        value={price}
+                        currency={currency}
+                        onPick={(next) => {
+                            setPriceTouched(next !== range?.usual);
+                            setPrice(String(next));
+                        }}
+                    />
 
                     {factors.length > 0 ? (
                         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-sm text-slate-800">
@@ -1099,7 +1301,12 @@ export function LibraryItemPicker({
                         <Button
                             type="button"
                             className="bg-blue-600 text-white hover:bg-blue-700"
-                            disabled={!quantityOk || !priceOk || lineRoom <= 0}
+                            disabled={
+                                !quantityOk ||
+                                !priceOk ||
+                                !inRange ||
+                                lineRoom <= 0
+                            }
                             onClick={add}
                         >
                             <Plus className="size-4" />

@@ -30,6 +30,8 @@ import {
     Trash2,
     UserPlus,
     X,
+    Eye,
+    EyeOff,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SalesPageHeading } from '@/components/sales-executive/page-heading';
@@ -199,6 +201,8 @@ export type QuotationFormItem = ItemLineFields & {
     /** Picture of the line (uploaded already); the URL is only for display. */
     image_id?: number | null;
     image_url?: string | null;
+    /** Keep the picture on the line but leave it off the quotation. */
+    hide_image?: boolean;
 };
 
 /** A printed heading over several lines. The key only links lines in the form. */
@@ -301,6 +305,7 @@ const emptyItem = (productId: number | '' = ''): QuotationFormItem => ({
 /** A saved quotation line, as the quotation payload sends it. */
 export type SavedQuotationLine = Omit<SavedLine, 'line_type'> & {
     group_id?: number | null;
+    hide_image?: boolean;
     product_id: number | null;
     line_type?: 'catalog' | 'custom' | 'item';
     name?: string;
@@ -332,6 +337,7 @@ export function formLinesFromSaved(
                 discount_percent: item.discount_percent,
                 image_id: item.image_id ?? null,
                 image_url: item.image_url ?? null,
+                hide_image: item.hide_image ?? false,
             };
 
             if (item.line_type === 'item') {
@@ -1798,6 +1804,7 @@ export function QuotationForm({
                 group_key: line.group_key,
                 image_id: line.image_id ?? null,
                 image_url: line.image_url ?? null,
+                hide_image: line.hide_image ?? false,
             });
             toast.success(body.message ?? 'Saved to Items.');
         } catch (problem) {
@@ -2560,7 +2567,10 @@ export function QuotationForm({
                         group_id: groupKey,
                         name: entry.name,
                         sku: null,
-                        description: null,
+                        description:
+                            entry.brand_choice && entry.brand
+                                ? `${entry.brand_choice.name}: ${entry.brand}`
+                                : null,
                         specifications: null,
                         unit: entry.unit || null,
                         unit_price: price,
@@ -2571,7 +2581,8 @@ export function QuotationForm({
                             role === 'optional' && entry.chosen
                                 ? price * subQty * (1 + tax / 100)
                                 : 0,
-                        image_url: null,
+                        image_url: entry.image_url ?? null,
+                        hide_image: entry.hide_image ?? false,
                     };
                 };
                 const mainTotal =
@@ -2608,6 +2619,7 @@ export function QuotationForm({
                         tax_rate: pricing.taxRate,
                         line_total: mainTotal,
                         image_url: item.image_url ?? null,
+                        hide_image: item.hide_image ?? false,
                     },
                     ...(item.included ?? []).map((entry) =>
                         sub(entry, 'included'),
@@ -2643,6 +2655,7 @@ export function QuotationForm({
                     tax_rate: pricing.taxRate,
                     line_total: lineTotal(item, product, maxDiscountPercent),
                     image_url: item.image_url ?? null,
+                    hide_image: item.hide_image ?? false,
                 },
             ];
         });
@@ -2853,10 +2866,13 @@ export function QuotationForm({
             label={`line ${index + 1}`}
             imageUrl={item.image_url ?? null}
             error={errors[`items.${index}.image_id`]}
+            hidden={item.hide_image ?? false}
+            onToggleHidden={(hide_image) => setItem(index, { hide_image })}
             onChange={(picture) =>
                 setItem(index, {
                     image_id: picture?.id ?? null,
                     image_url: picture?.url ?? null,
+                    hide_image: false,
                 })
             }
         />
@@ -7453,11 +7469,16 @@ function PictureControl({
     label,
     imageUrl,
     error,
+    hidden = false,
+    onToggleHidden,
     onChange,
 }: {
     label: string;
     imageUrl: string | null;
     error?: string;
+    hidden?: boolean;
+    /** Given for line pictures: shows the hide / show button next to it. */
+    onToggleHidden?: (hidden: boolean) => void;
     onChange: (picture: UploadedPicture | null) => void;
 }) {
     const inputRef = useRef<HTMLInputElement>(null);
@@ -7472,7 +7493,10 @@ function PictureControl({
                     <img
                         src={imageUrl}
                         alt={`Picture for ${label}`}
-                        className="size-10 rounded-md border border-slate-200 bg-white object-contain"
+                        className={cn(
+                            'size-10 rounded-md border border-slate-200 bg-white object-contain',
+                            hidden && 'opacity-30 grayscale',
+                        )}
                     />
                     <button
                         type="button"
@@ -7503,6 +7527,29 @@ function PictureControl({
                     {busy ? 'Adding picture…' : 'Add picture'}
                 </Button>
             )}
+            {imageUrl && onToggleHidden ? (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className={cn(
+                        'h-8 border-slate-300',
+                        hidden
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'text-slate-600',
+                    )}
+                    aria-pressed={hidden}
+                    aria-label={`${hidden ? 'Show' : 'Hide'} the picture of ${label} on the quotation`}
+                    onClick={() => onToggleHidden(!hidden)}
+                >
+                    {hidden ? (
+                        <EyeOff className="size-3.5" />
+                    ) : (
+                        <Eye className="size-3.5" />
+                    )}
+                    {hidden ? 'Picture hidden' : 'Hide picture'}
+                </Button>
+            ) : null}
             <input
                 ref={inputRef}
                 type="file"

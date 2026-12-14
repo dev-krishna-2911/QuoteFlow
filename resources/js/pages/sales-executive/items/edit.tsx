@@ -45,6 +45,7 @@ import {
     uploadQuotationPicture,
 } from '@/lib/quotation-image-upload';
 import { cn } from '@/lib/utils';
+import { BrandList } from '@/components/sales-executive/brand-list';
 
 type SpecRow = {
     section: string;
@@ -55,6 +56,9 @@ type SpecRow = {
     options: string;
     /** What each choice adds to the price, as typed: "4200 | 4800 | 6200". */
     option_prices: string;
+    /** The lowest and highest of each of those prices. */
+    option_min_prices: string;
+    option_max_prices: string;
     /** The spec whose choice this one goes along with. */
     follows: string;
     note: string;
@@ -82,6 +86,7 @@ type ItemPayload = {
     name: string;
     code: string | null;
     category: string | null;
+    brand: string | null;
     item_type: string;
     unit: string | null;
     hsn: string | null;
@@ -92,6 +97,8 @@ type ItemPayload = {
     image_url: string | null;
     version: number;
     price: number;
+    min_price: number | null;
+    max_price: number | null;
     tax_rate: number;
     max_discount_percent: number | null;
     datasheet: { id: number; url: string }[];
@@ -105,6 +112,8 @@ type ItemPayload = {
         unit: string | null;
         options?: string[] | null;
         option_prices?: number[] | null;
+        option_min_prices?: number[] | null;
+        option_max_prices?: number[] | null;
         follows?: string | null;
         note: string | null;
         is_key: boolean;
@@ -143,9 +152,12 @@ type Form = {
     name: string;
     code: string;
     category: string;
+    brand: string;
     item_type: string;
     unit: string;
     price: string;
+    min_price: string;
+    max_price: string;
     tax_rate: string;
     hsn: string;
     description: string;
@@ -184,6 +196,8 @@ const blankRow = (section = ''): SpecRow => ({
     unit: '',
     options: '',
     option_prices: '',
+    option_min_prices: '',
+    option_max_prices: '',
     follows: '',
     note: '',
     is_key: false,
@@ -206,6 +220,8 @@ const toRows = (rows: ItemPayload['spec_rows']): SpecRow[] =>
         unit: row.unit ?? '',
         options: (row.options ?? []).join(' | '),
         option_prices: (row.option_prices ?? []).join(' | '),
+        option_min_prices: (row.option_min_prices ?? []).join(' | '),
+        option_max_prices: (row.option_max_prices ?? []).join(' | '),
         follows: row.follows ?? '',
         note: row.note ?? '',
         is_key: row.is_key,
@@ -220,9 +236,12 @@ function formFrom(
         name: item?.name ?? '',
         code: item?.code ?? '',
         category: item?.category ?? defaults.category,
+        brand: item?.brand ?? '',
         item_type: item?.item_type ?? (defaults.type || 'product'),
         unit: item?.unit ?? 'nos',
         price: item ? String(item.price) : '',
+        min_price: item?.min_price == null ? '' : String(item.min_price),
+        max_price: item?.max_price == null ? '' : String(item.max_price),
         tax_rate: item ? String(item.tax_rate) : '18',
         hsn: item?.hsn ?? '',
         description: item?.description ?? '',
@@ -343,6 +362,7 @@ export default function ItemEdit({
     types,
     labels,
     defaults,
+    categoryFormat,
     abilities,
 }: {
     item: ItemPayload | null;
@@ -360,6 +380,20 @@ export default function ItemEdit({
     types: Record<string, string>;
     labels: Record<string, string>;
     defaults: { category: string; type: string };
+    /** The fields used by the items already in the chosen category. */
+    categoryFormat: {
+        count: number;
+        item_type: string | null;
+        unit: string | null;
+        brand: string | null;
+        rows: {
+            section: string;
+            name: string;
+            unit: string;
+            is_key: boolean;
+            is_printed: boolean;
+        }[];
+    } | null;
     abilities: { fixPrice: boolean };
 }) {
     const isNew = item === null;
@@ -374,9 +408,29 @@ export default function ItemEdit({
             };
         }
 
-        return formFrom(item, defaults);
+        const start = formFrom(item, defaults);
+
+        if (!categoryFormat) {
+            return start;
+        }
+
+        return {
+            ...start,
+            item_type: categoryFormat.item_type ?? start.item_type,
+            unit: categoryFormat.unit ?? start.unit,
+            brand: categoryFormat.brand ?? start.brand,
+            spec_rows: categoryFormat.rows.map((row) => ({
+                ...blankRow(row.section),
+                name: row.name,
+                unit: row.unit,
+                is_key: row.is_key,
+                is_printed: row.is_printed,
+            })),
+        };
     });
-    const [chosenKind, setChosenKind] = useState(!isNew || variantOf !== null);
+    const [chosenKind, setChosenKind] = useState(
+        !isNew || variantOf !== null || categoryFormat !== null,
+    );
     // "Add category" on the start screen: saved as a department spec template.
     const [categoryOpen, setCategoryOpen] = useState(false);
     const [categoryName, setCategoryName] = useState('');
@@ -475,9 +529,12 @@ export default function ItemEdit({
         name: form.name,
         code: form.code || null,
         category: form.category || null,
+        brand: form.brand || null,
         item_type: form.item_type,
         unit: form.unit || null,
         price: form.price === '' ? 0 : form.price,
+        min_price: form.min_price === '' ? null : form.min_price,
+        max_price: form.max_price === '' ? null : form.max_price,
         tax_rate: form.tax_rate === '' ? 0 : form.tax_rate,
         hsn: form.hsn || null,
         description: form.description || null,
@@ -503,6 +560,12 @@ export default function ItemEdit({
                 options: row.options.trim() || null,
                 option_prices: row.options.trim()
                     ? row.option_prices.trim() || null
+                    : null,
+                option_min_prices: row.options.trim()
+                    ? row.option_min_prices.trim() || null
+                    : null,
+                option_max_prices: row.options.trim()
+                    ? row.option_max_prices.trim() || null
                     : null,
                 follows: row.options.trim() ? row.follows || null : null,
                 note: row.note || null,
@@ -588,7 +651,11 @@ export default function ItemEdit({
                 <div className="flex flex-col gap-6">
                     <SalesPageHeading
                         title="New item"
-                        description="Start blank, or pick one of your categories to fill the spec rows it usually needs. You can change everything after."
+                        description={
+                            form.category
+                                ? `This item goes into “${form.category}”. Start blank, or pick spec rows to begin with. You can change everything after.`
+                                : 'Start blank, or pick one of your categories to fill the spec rows it usually needs. You can change everything after.'
+                        }
                     />
                     <SalesManageTabs />
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -846,6 +913,18 @@ export default function ItemEdit({
                         {errors.item}
                     </p>
                 )}
+                {categoryFormat && (
+                    <p className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-slate-700">
+                        Set up like the {categoryFormat.count} item
+                        {categoryFormat.count === 1 ? '' : 's'} in “
+                        {defaults.category}”: {categoryFormat.rows.length} spec
+                        {categoryFormat.rows.length === 1
+                            ? ' field is'
+                            : ' fields are'}{' '}
+                        ready on the Technical specs tab. Type the name, price
+                        and values.
+                    </p>
+                )}
                 {notice && (
                     <p
                         role="status"
@@ -1082,6 +1161,39 @@ function BasicTab({
                 })}
                 {text('hsn', 'HSN / SAC (optional)', 20)}
             </div>
+            <BrandList
+                rows={form.spec_rows}
+                brand={form.brand}
+                price={form.price}
+                makeRow={() => ({ ...blankRow('General'), name: 'Brand' })}
+                onChange={update}
+            />
+            {!form.fixed_price && (
+                <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-4">
+                    <p className="text-sm font-medium text-slate-800">
+                        Price range for sales staff (optional)
+                    </p>
+                    <p className="mb-3 text-sm text-slate-500">
+                        On a quotation the unit price must stay between these
+                        two. Leave both empty to allow any price. Prices of
+                        choices have their own range on the Specifications tab.
+                    </p>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                        {text('min_price', 'Lowest price', 14, {
+                            type: 'number',
+                            min: 0,
+                            step: '0.01',
+                            inputMode: 'decimal',
+                        })}
+                        {text('max_price', 'Highest price', 14, {
+                            type: 'number',
+                            min: 0,
+                            step: '0.01',
+                            inputMode: 'decimal',
+                        })}
+                    </div>
+                </div>
+            )}
             <div className="grid gap-1.5">
                 <Label htmlFor="item-description">Description (optional)</Label>
                 <textarea
@@ -1421,6 +1533,12 @@ function SpecsTab({
                                             }
                                         />
                                         {row.options.includes('|') && (
+                                            <p className="mt-1 text-[11px] text-slate-500">
+                                                Prices are added to the item
+                                                price: 0 for the cheapest.
+                                            </p>
+                                        )}
+                                        {row.options.includes('|') && (
                                             <Input
                                                 aria-label={`Price of each choice of row ${index + 1}`}
                                                 className="mt-1"
@@ -1435,6 +1553,34 @@ function SpecsTab({
                                                 }
                                             />
                                         )}
+                                        {row.options.includes('|') &&
+                                            row.option_prices.trim() !== '' &&
+                                            (
+                                                [
+                                                    [
+                                                        'option_min_prices',
+                                                        'Lowest',
+                                                    ],
+                                                    [
+                                                        'option_max_prices',
+                                                        'Highest',
+                                                    ],
+                                                ] as const
+                                            ).map(([key, label]) => (
+                                                <Input
+                                                    key={key}
+                                                    aria-label={`${label} price of each choice of row ${index + 1}`}
+                                                    className="mt-1"
+                                                    placeholder={`${label} each: 4000 | 4600`}
+                                                    value={row[key]}
+                                                    onChange={(event) =>
+                                                        setRow(index, {
+                                                            [key]: event.target
+                                                                .value,
+                                                        })
+                                                    }
+                                                />
+                                            ))}
                                         {row.options.includes('|') &&
                                             drivers.some(
                                                 (driver) =>

@@ -18,7 +18,7 @@ use Illuminate\Validation\ValidationException;
  * editor and the Excel import. Everything is plain text; prices are only
  * defaults: the quotation server still recomputes every line.
  *
- * @phpstan-type SpecRowData array{section: ?string, name: string, value: ?string, unit: ?string, options: ?list<string>, option_prices: ?list<float>, follows: ?string, note: ?string, is_key: bool, is_printed: bool}
+ * @phpstan-type SpecRowData array{section: ?string, name: string, value: ?string, unit: ?string, options: ?list<string>, option_prices: ?list<float>, option_min_prices: ?list<float>, option_max_prices: ?list<float>, follows: ?string, note: ?string, is_key: bool, is_printed: bool}
  * @phpstan-type SubProductData array{child_item_id: ?int, product_id: ?int, name: string, role: string, label: string, quantity: int, follows_main: bool, default_on: bool, price: float, tax_rate: float, unit: ?string, note: ?string}
  * @phpstan-type ItemData array{attributes: array<string, mixed>, spec_rows: list<SpecRowData>, sub_products: list<SubProductData>}
  */
@@ -96,6 +96,22 @@ class ItemLibrary
             $errors['tax_rate'] = 'GST must be a number from 0 to 100.';
         }
 
+        // The range a salesman may charge; empty means the price itself.
+        $bounds = [];
+        foreach (['min_price', 'max_price'] as $key) {
+            $given = $input[$key] ?? null;
+            $bounds[$key] = $given === null || $given === '' ? null : $this->number($given, 0, 99999999.99);
+            if ($bounds[$key] === null && $given !== null && $given !== '') {
+                $errors[$key] = 'The price must be a number from 0 to 99,999,999.99.';
+            }
+        }
+        if ($price !== null && $bounds['min_price'] !== null && $bounds['min_price'] > $price) {
+            $errors['min_price'] = 'The lowest price cannot be above the price.';
+        }
+        if ($price !== null && $bounds['max_price'] !== null && $bounds['max_price'] < $price) {
+            $errors['max_price'] = 'The highest price cannot be below the price.';
+        }
+
         $fixed = filter_var($input['fixed_price'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $maxDiscount = $fixed ? $this->number($input['max_discount_percent'] ?? 0, 0, Item::MAX_FIXED_DISCOUNT) : null;
         if ($fixed && $maxDiscount === null) {
@@ -147,9 +163,12 @@ class ItemLibrary
                 'name' => $name,
                 'code' => $code,
                 'category' => $text('category', 80),
+                'brand' => $text('brand', 80),
                 'item_type' => $type,
                 'unit' => $text('unit', 20),
                 'price' => $price,
+                'min_price' => $bounds['min_price'],
+                'max_price' => $bounds['max_price'],
                 'tax_rate' => $tax,
                 'hsn' => $text('hsn', 20),
                 'description' => $this->text($input['description'] ?? null, 2000, multiline: true),
@@ -329,6 +348,7 @@ class ItemLibrary
                 $inner->where('name', 'like', $like)
                     ->orWhere('code', 'like', $like)
                     ->orWhere('category', 'like', $like)
+                    ->orWhere('brand', 'like', $like)
                     ->orWhere('keywords', 'like', $like)
                     ->orWhere('description', 'like', $like)
                     ->orWhereHas('specRows', fn (Builder $rows) => $rows->where('value', 'like', $like)->orWhere('name', 'like', $like)->orWhere('options', 'like', $like));
@@ -379,6 +399,22 @@ class ItemLibrary
                 $prices = null;
             }
 
+            $range = ['option_min_prices' => null, 'option_max_prices' => null];
+            foreach (['option_min_prices' => -1, 'option_max_prices' => 1] as $key => $side) {
+                $list = $this->optionPrices($row[$key] ?? null, $options, keepZero: true);
+                $wrong = $list === false;
+                if (is_array($list)) {
+                    foreach ($list as $position => $amount) {
+                        $wrong = $wrong || $prices === null || ($amount - $prices[$position]) * $side < 0;
+                    }
+                }
+                if ($wrong) {
+                    $errors['spec_rows.'.$index] = 'Row '.($index + 1).': give one lowest and highest price for each choice, around the price of that choice.';
+                    $list = null;
+                }
+                $range[$key] = $list ?: null;
+            }
+
             if ($rowSection === null && $name === null && $value === null && $unit === null && $note === null && $options === null) {
                 continue;
             }
@@ -406,6 +442,7 @@ class ItemLibrary
                 'unit' => $unit,
                 'options' => $options,
                 'option_prices' => $prices,
+                ...$range,
                 'follows' => $options === null ? null : $follows,
                 'note' => $note,
                 'is_key' => $isKey,
@@ -568,7 +605,7 @@ class ItemLibrary
      * @param  list<string>|null  $options
      * @return list<float>|false|null
      */
-    private function optionPrices(mixed $value, ?array $options): array|false|null
+    private function optionPrices(mixed $value, ?array $options, bool $keepZero = false): array|false|null
     {
         if (is_string($value)) {
             $value = explode('|', $value);
@@ -595,7 +632,7 @@ class ItemLibrary
         }
 
         // Prices that are all 0 price nothing: the spec is not a price factor.
-        return max($out) > 0 ? $out : null;
+        return $keepZero || max($out) > 0 ? $out : null;
     }
 
     /**
@@ -663,8 +700,8 @@ class ItemLibrary
     private function signature(Item $item): string
     {
         return md5((string) json_encode([
-            $item->only(['name', 'code', 'category', 'item_type', 'unit', 'price', 'tax_rate', 'hsn', 'description', 'keywords', 'fixed_price', 'max_discount_percent', 'image_id', 'datasheet']),
-            $item->specRows->map(fn (ItemSpecRow $row) => $row->only(['section', 'name', 'value', 'unit', 'options', 'option_prices', 'follows', 'note', 'is_key', 'is_printed']))->all(),
+            $item->only(['name', 'code', 'category', 'brand', 'item_type', 'unit', 'price', 'min_price', 'max_price', 'tax_rate', 'hsn', 'description', 'keywords', 'fixed_price', 'max_discount_percent', 'image_id', 'datasheet']),
+            $item->specRows->map(fn (ItemSpecRow $row) => $row->only(['section', 'name', 'value', 'unit', 'options', 'option_prices', 'option_min_prices', 'option_max_prices', 'follows', 'note', 'is_key', 'is_printed']))->all(),
             $item->subProducts->map(fn (ItemSubProduct $sub) => $sub->only(['child_item_id', 'product_id', 'name', 'role', 'label', 'quantity', 'follows_main', 'default_on', 'price', 'tax_rate', 'unit', 'note']))->all(),
         ]));
     }
@@ -677,11 +714,14 @@ class ItemLibrary
      */
     public function payload(Item $item): array
     {
-        $item->loadMissing(['specRows', 'subProducts.childItem', 'updater:id,name']);
+        $item->loadMissing(['specRows', 'subProducts.childItem.specRows', 'updater:id,name']);
 
         return [
-            ...$item->only(['id', 'name', 'code', 'category', 'item_type', 'unit', 'hsn', 'description', 'keywords', 'fixed_price', 'image_id', 'version']),
+            ...$item->only(['id', 'name', 'code', 'category', 'brand', 'item_type', 'unit', 'hsn', 'description', 'keywords', 'fixed_price', 'image_id', 'version']),
             'price' => round((float) $item->price, 2),
+            'min_price' => $item->min_price === null ? null : (float) $item->min_price,
+            'max_price' => $item->max_price === null ? null : (float) $item->max_price,
+            'price_bounds' => $item->priceBounds(),
             'tax_rate' => round((float) $item->tax_rate, 2),
             'max_discount_percent' => $item->max_discount_percent === null ? null : round((float) $item->max_discount_percent, 2),
             'image_url' => $item->image_id === null ? null : route('sales-executive.quotation-images.show', $item->image_id),
@@ -690,13 +730,16 @@ class ItemLibrary
             'updated_by' => $item->updater?->name,
             'updated_at' => $item->updated_at?->toIso8601String(),
             'key_specs' => $item->keySpecs(),
-            'spec_rows' => $item->specRows->map(fn (ItemSpecRow $row): array => $row->only(['section', 'name', 'value', 'unit', 'options', 'option_prices', 'follows', 'note', 'is_key', 'is_printed']))->all(),
+            'spec_rows' => $item->specRows->map(fn (ItemSpecRow $row): array => $row->only(['section', 'name', 'value', 'unit', 'options', 'option_prices', 'option_min_prices', 'option_max_prices', 'follows', 'note', 'is_key', 'is_printed']))->all(),
             'sub_products' => $item->subProducts->map(fn (ItemSubProduct $sub): array => [
                 ...$sub->only(['child_item_id', 'product_id', 'name', 'role', 'label', 'quantity', 'follows_main', 'default_on', 'unit', 'note']),
                 // A deleted child item reads as a typed line with its stored name and price.
                 'child_item_id' => $sub->childItem === null ? null : $sub->child_item_id,
                 'price' => round((float) $sub->price, 2),
                 'tax_rate' => round((float) $sub->tax_rate, 2),
+                'price_bounds' => $sub->childItem?->priceBounds(),
+                'brand_choice' => $sub->childItem?->brandChoice(),
+                'image_url' => $sub->childItem?->image_id === null ? null : route('sales-executive.quotation-images.show', $sub->childItem->image_id),
             ])->all(),
         ];
     }

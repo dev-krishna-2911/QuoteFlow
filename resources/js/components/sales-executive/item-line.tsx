@@ -1,6 +1,30 @@
-import { Boxes, ListChecks, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
+import {
+    Boxes,
+    Eye,
+    EyeOff,
+    ListChecks,
+    Plus,
+    RefreshCw,
+    RotateCcw,
+    X,
+} from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import {
+    consumablePrice,
+    LineConsumablePicker,
+} from '@/components/sales-executive/line-consumables';
+import {
+    brandRow,
+    type BrandChoice,
+} from '@/components/sales-executive/brand-choice';
+import {
+    intoRange,
+    outsideRange,
+    priceRange,
+    PriceRangeHint,
+    type PriceBounds,
+} from '@/components/sales-executive/price-range';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -57,6 +81,13 @@ export type FormSubLine = {
     unit_price: number;
     tax_rate: number;
     chosen: boolean;
+    price_bounds?: PriceBounds | null;
+    image_url?: string | null;
+    /** Keep this extra's picture off the quotation. */
+    hide_image?: boolean;
+    /** The brand picked, when the item comes in several. */
+    brand?: string;
+    brand_choice?: BrandChoice | null;
 };
 
 /** The fields an item line adds to a quotation form line. */
@@ -66,6 +97,8 @@ export type ItemLineFields = {
     item_current_version?: number | null;
     fixed_price?: boolean;
     max_discount_percent?: number | null;
+    /** The lowest, usual and highest price allowed, when the item has a range. */
+    price_bounds?: PriceBounds | null;
     sku?: string | null;
     spec_rows?: FormSpecRow[];
     spec_standard?: StandardSpecRow[] | null;
@@ -101,6 +134,7 @@ export type LibraryItem = {
     fixed_price: boolean;
     max_discount_percent: number | null;
     price: number;
+    price_bounds?: PriceBounds | null;
     tax_rate: number;
     image_id: number | null;
     image_url: string | null;
@@ -129,6 +163,9 @@ export type LibraryItem = {
         tax_rate: number;
         unit: string | null;
         note: string | null;
+        price_bounds?: PriceBounds | null;
+        brand_choice?: BrandChoice | null;
+        image_url?: string | null;
     }[];
 };
 
@@ -208,6 +245,10 @@ const subLinesOf = (
             unit_price: sub.price,
             tax_rate: sub.tax_rate,
             chosen: role === 'optional' && sub.default_on,
+            price_bounds: sub.price_bounds ?? null,
+            image_url: sub.image_url ?? null,
+            brand: sub.brand_choice?.value,
+            brand_choice: sub.brand_choice ?? null,
         }));
 
 /**
@@ -252,6 +293,7 @@ export function lineFromItem(item: LibraryItem) {
         item_current_version: item.version,
         fixed_price: item.fixed_price,
         max_discount_percent: item.max_discount_percent,
+        price_bounds: item.price_bounds ?? null,
         sku: item.code,
         name: item.name,
         description: item.description ?? '',
@@ -304,12 +346,20 @@ export function extrasAmounts(line: LineLike): {
 
 /** Discount cap of an item line: the item's own cap when its price is fixed. */
 export function itemDiscountCap(line: LineLike): number {
-    return line.fixed_price
-        ? Math.min(
-              MAX_FIXED_DISCOUNT,
-              Math.max(0, Number(line.max_discount_percent) || 0),
-          )
-        : 100;
+    if (line.fixed_price) {
+        return Math.min(
+            MAX_FIXED_DISCOUNT,
+            Math.max(0, Number(line.max_discount_percent) || 0),
+        );
+    }
+
+    // With a price range, a discount may not go below the lowest price.
+    const range = priceRange(line.price_bounds, line.spec_rows);
+    const price = Number(line.unit_price) || 0;
+
+    return range === null || price <= 0
+        ? 100
+        : Math.max(0, Math.floor(((price - range.min) / price) * 10000) / 100);
 }
 
 const specKey = (section: string, name: string) =>
@@ -407,6 +457,7 @@ export function ItemLineCard({
         changes: string[];
     } | null>(null);
     const [updateError, setUpdateError] = useState<string | null>(null);
+    const [resetError, setResetError] = useState<string | null>(null);
     const field = (key: string) => errors[`items.${index}.${key}`];
     const error = (key: string) =>
         field(key) ? (
@@ -424,6 +475,9 @@ export function ItemLineCard({
     const changes = countSpecChanges(specRows, item.spec_standard);
     const keySpecs = keySpecsText(specRows);
     const cap = itemDiscountCap(item);
+    const range = item.fixed_price
+        ? null
+        : priceRange(item.price_bounds, specRows);
     const price = Math.max(0, Number(item.unit_price) || 0);
     const discount = Math.min(
         cap,
@@ -503,6 +557,37 @@ export function ItemLineCard({
         }
     };
 
+    // Puts the item's own specs, and the price of its usual choices, back.
+    const resetToStandard = async () => {
+        setResetError(null);
+
+        try {
+            const latest = await fetchLibraryItem(Number(item.item_id));
+            const rows = specRowsOf(latest);
+            const usual =
+                latest.price +
+                pricedChoices(
+                    latest,
+                    rows.map((row) => row.value),
+                ).reduce((sum, choice) => sum + choice.amount, 0);
+
+            onChange({
+                item_version: latest.version,
+                item_current_version: latest.version,
+                price_bounds: latest.price_bounds ?? null,
+                spec_rows: rows,
+                spec_standard: standardOf(latest),
+                ...(usual > 0
+                    ? { unit_price: Math.round(usual * 100) / 100 }
+                    : {}),
+            });
+        } catch (problem) {
+            setResetError(
+                problem instanceof Error ? problem.message : 'Reset failed.',
+            );
+        }
+    };
+
     const applyUpdate = (latest: LibraryItem) => {
         // Keep the salesman's own changes: rows whose value differed from the
         // old standard keep that value.
@@ -538,6 +623,7 @@ export function ItemLineCard({
             item_current_version: latest.version,
             fixed_price: latest.fixed_price,
             max_discount_percent: latest.max_discount_percent,
+            price_bounds: latest.price_bounds ?? null,
             sku: latest.code,
             item_category: latest.category,
             datasheet_urls: latest.datasheet.map((page) => page.url),
@@ -549,6 +635,9 @@ export function ItemLineCard({
             extras: subLinesOf(latest, 'optional').map((sub) => ({
                 ...sub,
                 chosen: chosen.has(sub.name) || sub.chosen,
+                brand:
+                    extras.find((old) => old.name === sub.name)?.brand ??
+                    sub.brand,
             })),
             ...(latest.fixed_price
                 ? { unit_price: latest.price, tax_rate: latest.tax_rate }
@@ -557,12 +646,78 @@ export function ItemLineCard({
         setUpdate(null);
     };
 
+    // Brands offered by the item, each with what it adds to the price.
+    const brands = brandRow(item.spec_standard ?? []);
+    const brandAt = specRows.findIndex((row) => sameText(row.name, 'brand'));
+
+    const pickBrand = (next: string) => {
+        const before = choicePrice(brands, specRows[brandAt]?.value ?? '') ?? 0;
+        const moved =
+            Math.round(
+                Math.max(
+                    0,
+                    (Number(item.unit_price) || 0) +
+                        (choicePrice(brands, next) ?? 0) -
+                        before,
+                ) * 100,
+            ) / 100;
+        const rows = specRows.map((row, i) =>
+            i === brandAt ? { ...row, value: next } : row,
+        );
+
+        onChange({
+            spec_rows: rows,
+            ...(moved > 0
+                ? {
+                      unit_price: item.fixed_price
+                          ? moved
+                          : intoRange(
+                                priceRange(item.price_bounds, rows),
+                                moved,
+                            ),
+                  }
+                : {}),
+        });
+    };
+
     const setExtra = (extraIndex: number, patch: Partial<FormSubLine>) =>
         onChange({
             extras: extras.map((sub, i) =>
                 i === extraIndex ? { ...sub, ...patch } : sub,
             ),
         });
+
+    // A consumable's price moves by the difference between the two brands.
+    const pickSubBrand = (extraIndex: number, next: string) => {
+        const sub = extras[extraIndex];
+        const choice = sub.brand_choice;
+
+        if (!choice) {
+            return;
+        }
+
+        const adds = (name: string) =>
+            choice.prices[choice.options.indexOf(name)] ?? 0;
+        const moved =
+            Math.round(
+                Math.max(
+                    0,
+                    sub.unit_price +
+                        adds(next) -
+                        adds(sub.brand ?? choice.value),
+                ) * 100,
+            ) / 100;
+
+        setExtra(extraIndex, {
+            brand: next,
+            unit_price: intoRange(
+                priceRange(sub.price_bounds, [
+                    { name: choice.name, value: next },
+                ]),
+                moved,
+            ),
+        });
+    };
 
     return (
         <div className="rounded-xl border border-slate-200 p-3">
@@ -660,6 +815,30 @@ export function ItemLineCard({
                     />
                 </div>
             </div>
+            {brands && brandAt >= 0 && (
+                <div className="mt-3 sm:max-w-xs">
+                    <Label htmlFor={`item-brand-${index}`}>Brand</Label>
+                    <select
+                        id={`item-brand-${index}`}
+                        className="mt-1 h-11 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:border-blue-500 focus-visible:ring-[3px] focus-visible:ring-blue-500/20 focus-visible:outline-none"
+                        value={specRows[brandAt].value}
+                        onChange={(event) => pickBrand(event.target.value)}
+                    >
+                        {brands.options?.map((option) => {
+                            const extra = choicePrice(brands, option) ?? 0;
+
+                            return (
+                                <option key={option} value={option}>
+                                    {option}
+                                    {extra > 0
+                                        ? ` (+ ${money(extra, currency)})`
+                                        : ''}
+                                </option>
+                            );
+                        })}
+                    </select>
+                </div>
+            )}
             <div className="mt-3 grid gap-3 sm:grid-cols-4">
                 <div>
                     <Label htmlFor={`item-qty-${index}`}>Quantity</Label>
@@ -737,9 +916,28 @@ export function ItemLineCard({
                         aria-invalid={Boolean(field('discount_percent'))}
                         className={inputClass('discount_percent')}
                     />
+                    {range && price > 0 && (
+                        <p
+                            className={cn(
+                                'mt-1 text-xs',
+                                Number(item.discount_percent) > cap
+                                    ? 'text-red-600'
+                                    : 'text-slate-500',
+                            )}
+                        >
+                            Up to {cap}% keeps it at{' '}
+                            {money(range.min, currency)} or more
+                        </p>
+                    )}
                     {error('discount_percent')}
                 </div>
             </div>
+            <PriceRangeHint
+                range={range}
+                value={item.unit_price ?? ''}
+                currency={currency}
+                onPick={(next) => onChange({ unit_price: next })}
+            />
 
             {included.length > 0 && (
                 <div className="mt-3 rounded-lg bg-slate-50 p-2 text-sm text-slate-700">
@@ -774,16 +972,30 @@ export function ItemLineCard({
                 </div>
             )}
 
-            {extras.length > 0 && (
+            {(extras.length > 0 || item.item_id) && (
                 <div className="mt-3 rounded-lg border border-slate-200 p-2">
                     <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                        Optional extras · ticked ones are added and counted
+                        Consumables and optional extras for this item · ticked
+                        ones are added and counted
                     </p>
                     <ul className="mt-1 divide-y divide-slate-100">
                         {extras.map((sub, extraIndex) => {
                             const qty = subQuantity(sub, quantity);
                             const subError =
                                 errors[`items.${index}.extras.${extraIndex}`];
+                            const subBrand =
+                                sub.brand ?? sub.brand_choice?.value;
+                            const subRange = priceRange(
+                                sub.price_bounds,
+                                sub.brand_choice && subBrand
+                                    ? [
+                                          {
+                                              name: sub.brand_choice.name,
+                                              value: subBrand,
+                                          },
+                                      ]
+                                    : [],
+                            );
 
                             return (
                                 <li
@@ -799,17 +1011,110 @@ export function ItemLineCard({
                                             })
                                         }
                                     />
-                                    <label
-                                        htmlFor={`extra-${index}-${extraIndex}`}
-                                        className="min-w-0 flex-1 text-slate-800"
-                                    >
-                                        {sub.name}{' '}
-                                        <span className="text-xs text-slate-500">
-                                            × {qty}
-                                            {sub.unit ? ` ${sub.unit}` : ''}
-                                            {sub.note ? ` · ${sub.note}` : ''}
+                                    {sub.image_url ? (
+                                        <img
+                                            src={sub.image_url}
+                                            alt=""
+                                            className={cn(
+                                                'size-11 shrink-0 rounded-md border border-slate-200 bg-white object-contain',
+                                                sub.hide_image && 'opacity-30',
+                                            )}
+                                        />
+                                    ) : (
+                                        <span className="flex size-11 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-400">
+                                            <Boxes
+                                                className="size-4"
+                                                aria-hidden
+                                            />
                                         </span>
-                                    </label>
+                                    )}
+                                    <div className="min-w-40 flex-1">
+                                        <label
+                                            htmlFor={`extra-${index}-${extraIndex}`}
+                                            className="block text-slate-800"
+                                        >
+                                            {sub.name}{' '}
+                                            <span className="text-xs text-slate-500">
+                                                × {qty}
+                                                {sub.unit ? ` ${sub.unit}` : ''}
+                                                {sub.note
+                                                    ? ` · ${sub.note}`
+                                                    : ''}
+                                            </span>
+                                            {subRange && (
+                                                <span
+                                                    className={cn(
+                                                        'block text-xs',
+                                                        sub.chosen &&
+                                                            outsideRange(
+                                                                subRange,
+                                                                sub.unit_price,
+                                                            )
+                                                            ? 'text-red-600'
+                                                            : 'text-slate-500',
+                                                    )}
+                                                >
+                                                    Allowed{' '}
+                                                    {money(
+                                                        subRange.min,
+                                                        currency,
+                                                    )}{' '}
+                                                    to{' '}
+                                                    {money(
+                                                        subRange.max,
+                                                        currency,
+                                                    )}
+                                                </span>
+                                            )}
+                                        </label>
+                                        {sub.brand_choice && (
+                                            <select
+                                                aria-label={`Brand of ${sub.name}`}
+                                                className="mt-1 h-8 w-36 rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-900 focus-visible:border-blue-500 focus-visible:ring-[3px] focus-visible:ring-blue-500/20 focus-visible:outline-none"
+                                                value={subBrand}
+                                                onChange={(event) =>
+                                                    pickSubBrand(
+                                                        extraIndex,
+                                                        event.target.value,
+                                                    )
+                                                }
+                                            >
+                                                {sub.brand_choice.options.map(
+                                                    (option) => (
+                                                        <option
+                                                            key={option}
+                                                            value={option}
+                                                        >
+                                                            {option}
+                                                        </option>
+                                                    ),
+                                                )}
+                                            </select>
+                                        )}
+                                    </div>
+                                    {sub.label === 'consumable' && (
+                                        <Input
+                                            type="number"
+                                            min={1}
+                                            step="1"
+                                            aria-label={`Quantity of ${sub.name}`}
+                                            value={sub.per_main}
+                                            onChange={(event) =>
+                                                setExtra(extraIndex, {
+                                                    per_main: Math.max(
+                                                        1,
+                                                        Math.floor(
+                                                            Number(
+                                                                event.target
+                                                                    .value,
+                                                            ) || 1,
+                                                        ),
+                                                    ),
+                                                })
+                                            }
+                                            className="h-8 w-16 border-slate-300"
+                                        />
+                                    )}
                                     <Input
                                         type="number"
                                         min={0}
@@ -834,6 +1139,52 @@ export function ItemLineCard({
                                               )
                                             : 'not added'}
                                     </span>
+                                    {sub.image_url && (
+                                        <button
+                                            type="button"
+                                            aria-pressed={
+                                                sub.hide_image ?? false
+                                            }
+                                            aria-label={`${sub.hide_image ? 'Show' : 'Hide'} the picture of ${sub.name}`}
+                                            title={
+                                                sub.hide_image
+                                                    ? 'Picture hidden on the quotation'
+                                                    : 'Hide picture on the quotation'
+                                            }
+                                            className={cn(
+                                                'rounded-md p-1.5 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:outline-none',
+                                                sub.hide_image
+                                                    ? 'text-amber-600'
+                                                    : 'text-slate-400 hover:text-blue-700',
+                                            )}
+                                            onClick={() =>
+                                                setExtra(extraIndex, {
+                                                    hide_image: !sub.hide_image,
+                                                })
+                                            }
+                                        >
+                                            {sub.hide_image ? (
+                                                <EyeOff className="size-4" />
+                                            ) : (
+                                                <Eye className="size-4" />
+                                            )}
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        aria-label={`Remove ${sub.name}`}
+                                        title="Remove from this item"
+                                        className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 focus-visible:ring-2 focus-visible:ring-red-500/30 focus-visible:outline-none"
+                                        onClick={() =>
+                                            onChange({
+                                                extras: extras.filter(
+                                                    (_, i) => i !== extraIndex,
+                                                ),
+                                            })
+                                        }
+                                    >
+                                        <X className="size-4" />
+                                    </button>
                                     {subError && (
                                         <span className="w-full text-xs text-red-600">
                                             {subError}
@@ -843,6 +1194,47 @@ export function ItemLineCard({
                             );
                         })}
                     </ul>
+                    {item.item_id ? (
+                        <div className="mt-2">
+                            <LineConsumablePicker
+                                label={item.name || 'this line'}
+                                currency={currency}
+                                skip={[
+                                    item.item_id,
+                                    ...extras.map((sub) => sub.child_item_id),
+                                ]}
+                                onPick={(entry) =>
+                                    onChange({
+                                        extras: [
+                                            ...extras,
+                                            {
+                                                child_item_id: entry.id,
+                                                product_id: null,
+                                                name: entry.name,
+                                                per_main: 1,
+                                                follows_main: false,
+                                                label: 'consumable',
+                                                unit: entry.unit ?? '',
+                                                note: '',
+                                                unit_price:
+                                                    consumablePrice(entry),
+                                                tax_rate: entry.tax_rate,
+                                                chosen: true,
+                                                price_bounds:
+                                                    entry.price_bounds ?? null,
+                                                image_url:
+                                                    entry.image_url ?? null,
+                                                brand: entry.brand_choice
+                                                    ?.value,
+                                                brand_choice:
+                                                    entry.brand_choice ?? null,
+                                            },
+                                        ],
+                                    })
+                                }
+                            />
+                        </div>
+                    ) : null}
                 </div>
             )}
 
@@ -915,6 +1307,20 @@ export function ItemLineCard({
                             {changes} changed from standard
                         </span>
                     )}
+                    {changes > 0 && item.item_id != null && (
+                        <button
+                            type="button"
+                            title="Put this item's own specs and usual price back"
+                            className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 font-medium text-blue-700 hover:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:outline-none"
+                            onClick={() => void resetToStandard()}
+                        >
+                            <RotateCcw className="size-3" aria-hidden />
+                            Reset to standard
+                        </button>
+                    )}
+                    {resetError && (
+                        <span className="text-red-600">{resetError}</span>
+                    )}
                     <span>
                         Line total:{' '}
                         {money(
@@ -939,34 +1345,48 @@ export function ItemLineCard({
                 </span>
             </div>
 
-            <SpecsDialog
-                open={specsOpen}
-                onOpenChange={setSpecsOpen}
-                name={item.name ?? ''}
-                rows={specRows}
-                standard={item.spec_standard ?? null}
-                currency={currency}
-                money={money}
-                unitPrice={Number(item.unit_price) || 0}
-                onSave={(rows, delta) => {
-                    onChange({
-                        spec_rows: rows,
-                        ...(delta !== 0
-                            ? {
-                                  unit_price:
-                                      Math.round(
-                                          Math.max(
-                                              0,
-                                              (Number(item.unit_price) || 0) +
-                                                  delta,
-                                          ) * 100,
-                                      ) / 100,
-                              }
-                            : {}),
-                    });
-                    setSpecsOpen(false);
-                }}
-            />
+            {/* Mounted only while open, so it always starts from this line's own
+                specs: cards are reused when a line above is removed. */}
+            {specsOpen && (
+                <SpecsDialog
+                    open={specsOpen}
+                    onOpenChange={setSpecsOpen}
+                    name={item.name ?? ''}
+                    rows={specRows}
+                    standard={item.spec_standard ?? null}
+                    currency={currency}
+                    money={money}
+                    unitPrice={Number(item.unit_price) || 0}
+                    onSave={(rows, delta) => {
+                        const moved =
+                            Math.round(
+                                Math.max(
+                                    0,
+                                    (Number(item.unit_price) || 0) + delta,
+                                ) * 100,
+                            ) / 100;
+
+                        onChange({
+                            spec_rows: rows,
+                            // The new choices have their own allowed range.
+                            ...(delta !== 0
+                                ? {
+                                      unit_price: item.fixed_price
+                                          ? moved
+                                          : intoRange(
+                                                priceRange(
+                                                    item.price_bounds,
+                                                    rows,
+                                                ),
+                                                moved,
+                                            ),
+                                  }
+                                : {}),
+                        });
+                        setSpecsOpen(false);
+                    }}
+                />
+            )}
 
             <Dialog
                 open={update !== null}
@@ -1514,6 +1934,7 @@ export type SavedLine = {
     item_version?: number | null;
     item_current_version?: number | null;
     item_max_discount?: number | null;
+    price_bounds?: PriceBounds | null;
     fixed_price?: boolean;
     is_chosen?: boolean;
     follows_main?: boolean;
@@ -1541,6 +1962,9 @@ export type SavedLine = {
     item_category?: string | null;
     attach_datasheet?: boolean;
     datasheet_urls?: string[];
+    image_url?: string | null;
+    hide_image?: boolean;
+    brand_choice?: BrandChoice | null;
 };
 
 /**
@@ -1562,6 +1986,13 @@ export function itemLineFromSaved(main: SavedLine, all: SavedLine[]) {
         unit_price: row.unit_price ?? 0,
         tax_rate: row.tax_rate ?? 0,
         chosen: row.is_chosen ?? false,
+        price_bounds: row.price_bounds ?? null,
+        image_url: row.image_url ?? null,
+        hide_image: row.hide_image ?? false,
+        brand:
+            row.spec_rows?.find((spec) => sameText(spec.name, 'brand'))
+                ?.value ?? row.brand_choice?.value,
+        brand_choice: row.brand_choice ?? null,
     });
 
     return {
@@ -1574,6 +2005,7 @@ export function itemLineFromSaved(main: SavedLine, all: SavedLine[]) {
         max_discount_percent: main.fixed_price
             ? (main.item_max_discount ?? 0)
             : null,
+        price_bounds: main.price_bounds ?? null,
         sku: main.sku ?? null,
         name: main.name ?? '',
         description: main.description ?? '',

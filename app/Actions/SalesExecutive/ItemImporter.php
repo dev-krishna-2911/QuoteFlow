@@ -54,8 +54,11 @@ final class ItemImporter
         'code' => ['model code', 'model', 'code', 'item code', 'sku', 'part no', 'part number', 'model no'],
         'category' => ['category', 'item category'],
         'item_type' => ['item type', 'type'],
+        'brand' => ['brand', 'brand name', 'make'],
         'unit' => ['unit', 'uom', 'unit of measure'],
         'price' => ['price', 'rate', 'unit price', 'basic price'],
+        'min_price' => ['min price', 'minimum price', 'lowest price', 'price from'],
+        'max_price' => ['max price', 'maximum price', 'highest price', 'price to'],
         'tax_rate' => ['gst', 'gst rate', 'tax', 'tax rate', 'igst'],
         'hsn' => ['hsn sac', 'hsn', 'sac', 'hsn code'],
         'description' => ['description', 'details'],
@@ -73,6 +76,8 @@ final class ItemImporter
         'unit' => ['spec unit', 'parameter unit'],
         'options' => ['options', 'choices'],
         'option_prices' => ['option prices', 'option price', 'price by option', 'prices by option'],
+        'option_min_prices' => ['option min prices', 'option min price', 'option lowest prices'],
+        'option_max_prices' => ['option max prices', 'option max price', 'option highest prices'],
         'follows' => ['follows', 'linked to', 'follows spec'],
         'note' => ['spec note', 'note', 'notes', 'remarks'],
         'is_key' => ['key', 'key spec'],
@@ -91,6 +96,8 @@ final class ItemImporter
         'options' => ['options', 'choices'],
         'option_prices' => ['option prices', 'option price', 'price by option', 'prices by option'],
         'follows' => ['follows', 'linked to', 'follows spec'],
+        'option_min_prices' => ['option min prices', 'option min price', 'option lowest prices'],
+        'option_max_prices' => ['option max prices', 'option max price', 'option highest prices'],
     ];
 
     private const SUB_HEADINGS = [
@@ -345,6 +352,8 @@ final class ItemImporter
                     'options' => $cells['options'] ?? null,
                     'follows' => $cells['follows'] ?? null,
                     'option_prices' => $cells['option_prices'] ?? null,
+                    'option_min_prices' => $cells['option_min_prices'] ?? null,
+                    'option_max_prices' => $cells['option_max_prices'] ?? null,
                     'note' => $cells['note'] ?? null,
                     'is_key' => self::yes($cells['is_key'] ?? null, false),
                     'is_printed' => self::yes($cells['is_printed'] ?? null, true),
@@ -483,7 +492,7 @@ final class ItemImporter
             ];
         }
 
-        foreach (['name', 'code', 'category', 'unit', 'hsn', 'description', 'keywords'] as $field) {
+        foreach (['name', 'code', 'category', 'brand', 'unit', 'hsn', 'description', 'keywords'] as $field) {
             if (array_key_exists($field, $cells) && ($cells[$field] !== null || $existing === null)) {
                 $input[$field] = $cells[$field];
             }
@@ -498,7 +507,7 @@ final class ItemImporter
             }
         }
 
-        foreach (['price' => 'price', 'tax_rate' => 'GST', 'max_discount_percent' => 'maximum discount'] as $field => $label) {
+        foreach (['price' => 'price', 'min_price' => 'lowest price', 'max_price' => 'highest price', 'tax_rate' => 'GST', 'max_discount_percent' => 'maximum discount'] as $field => $label) {
             if (($cells[$field] ?? null) !== null) {
                 $number = QuotationLineImporter::number($cells[$field]);
                 if ($number === null) {
@@ -559,7 +568,7 @@ final class ItemImporter
 
         $itemColumns = array_values($itemAt);
         $items = [['row' => $records['items'][0]['row'], 'cells' => array_map(fn (int $i): ?string => $head[$i], $itemColumns)]];
-        $specs = [['row' => $records['items'][0]['row'], 'cells' => ['Item code', 'Section', 'Parameter', 'Value', 'Unit', 'Note', 'Key', 'Print', 'Options', 'Follows', 'Option prices']]];
+        $specs = [['row' => $records['items'][0]['row'], 'cells' => ['Item code', 'Section', 'Parameter', 'Value', 'Unit', 'Note', 'Key', 'Print', 'Options', 'Follows', 'Option prices', 'Option min prices', 'Option max prices']]];
         $current = null;
 
         foreach (array_slice($records['items'], 1) as $record) {
@@ -590,6 +599,8 @@ final class ItemImporter
                 $at($specAt, 'options'),
                 $at($specAt, 'follows'),
                 $at($specAt, 'option_prices'),
+                $at($specAt, 'option_min_prices'),
+                $at($specAt, 'option_max_prices'),
             ]];
         }
 

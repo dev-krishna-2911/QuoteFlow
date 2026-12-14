@@ -293,6 +293,9 @@ class QuotationCalculator
                     : 'Enter a unit price above 0 and up to '.self::MAX_UNIT_PRICE.'.',
             ]);
         }
+        if ($item !== null) {
+            $this->withinRange($item, $unitPrice, $specRows, $name, $currency, "items.$index.unit_price");
+        }
         if ($taxRate < 0 || $taxRate > 100) {
             throw ValidationException::withMessages(["items.$index.tax_rate" => 'The tax rate must be between 0 and 100.']);
         }
@@ -303,6 +306,14 @@ class QuotationCalculator
                 "items.$index.discount_percent" => $fixed
                     ? 'This item has a fixed price; the most discount allowed is '.$cap.'%.'
                     : 'The discount must be between 0 and 100%.',
+            ]);
+        }
+
+        // The lowest allowed price holds after the discount too.
+        $range = $item?->priceRange($specRows);
+        if ($range !== null && round($unitPrice * (1 - $discountPercent / 100), 2) < $range['min'] - 0.005) {
+            throw ValidationException::withMessages([
+                "items.$index.discount_percent" => 'This discount takes "'.$name.'" below its lowest price, '.$currency.' '.number_format($range['min'], 2).'.',
             ]);
         }
 
@@ -386,6 +397,24 @@ class QuotationCalculator
     }
 
     /**
+     * Refuses a price outside the item's allowed range (fixed-price and
+     * unranged items have none).
+     *
+     * @param  list<array<string, mixed>>  $specRows
+     */
+    private function withinRange(Item $item, float $unitPrice, array $specRows, string $name, string $currency, string $errorKey): void
+    {
+        $range = $item->priceRange($specRows);
+        if ($range === null || ($unitPrice >= $range['min'] - 0.005 && $unitPrice <= $range['max'] + 0.005)) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            $errorKey => '"'.$name.'": the unit price must be from '.$currency.' '.number_format($range['min'], 2).' to '.number_format($range['max'], 2).'.',
+        ]);
+    }
+
+    /**
      * One included or optional sub-line. Included lines are never priced.
      * An optional extra that is a fixed-price item takes the item's price.
      *
@@ -421,6 +450,17 @@ class QuotationCalculator
             throw $error('"'.$name.'": the quantity must be from 1 to '.self::MAX_QUANTITY.'.');
         }
 
+        // The brand picked for this sub-line, one the item really offers.
+        $choice = $child?->brandChoice();
+        $brandRows = [];
+        if ($choice !== null) {
+            $brand = trim((string) ($sub['brand'] ?? '')) ?: $choice['value'];
+            if (! in_array($brand, $choice['options'], true)) {
+                throw $error('"'.$name.'": choose one of its brands.');
+            }
+            $brandRows = [['section' => 'General', 'name' => $choice['name'], 'value' => $brand, 'unit' => null, 'is_key' => false, 'is_printed' => true]];
+        }
+
         $optional = $role === QuotationItem::ROLE_OPTIONAL;
         $chosen = $optional && filter_var($sub['chosen'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $unitPrice = 0.0;
@@ -429,10 +469,14 @@ class QuotationCalculator
 
         if ($optional) {
             $fixed = $child !== null && $child->fixed_price;
-            $unitPrice = round($fixed ? (float) $child->price : (float) ($sub['unit_price'] ?? 0), 2);
+            $unitPrice = round($fixed ? $child->priceFor($brandRows) : (float) ($sub['unit_price'] ?? 0), 2);
             $taxRate = round($fixed ? (float) $child->tax_rate : (float) ($sub['tax_rate'] ?? 0), 2);
             if ($unitPrice < 0 || $unitPrice > self::MAX_UNIT_PRICE || $taxRate < 0 || $taxRate > 100) {
                 throw $error('"'.$name.'": enter a price up to '.self::MAX_UNIT_PRICE.' and GST from 0 to 100.');
+            }
+            // The brand's range; choices not made on a sub-line allow their whole span.
+            if ($chosen && $child !== null) {
+                $this->withinRange($child, $unitPrice, $brandRows, $name, $currency, "items.$index.$path");
             }
         }
 
@@ -446,6 +490,9 @@ class QuotationCalculator
             'product_id' => $product?->id,
             'item_id' => $child?->id,
             'item_version' => $child?->version,
+            // The library item's own picture prints beside the sub-line.
+            'image_id' => $child?->image_id,
+            'hide_image' => filter_var($sub['hide_image'] ?? false, FILTER_VALIDATE_BOOLEAN),
             'line_type' => QuotationItem::TYPE_ITEM,
             'line_role' => $role,
             'is_chosen' => $optional ? $chosen : true,
@@ -456,8 +503,10 @@ class QuotationCalculator
             'fixed_price' => $fixed,
             'name' => $name,
             'sku' => $child->code ?? $product?->sku,
-            'description' => null,
+            // Printed under the sub-line's name.
+            'description' => $brandRows === [] ? null : $choice['name'].': '.$brandRows[0]['value'],
             'specifications' => null,
+            'spec_rows' => $brandRows === [] ? null : $brandRows,
             'currency' => $currency,
             'unit' => $unit === '' ? null : mb_substr($unit, 0, 40),
             'unit_price' => $unitPrice,

@@ -20,9 +20,12 @@ use Illuminate\Support\Carbon;
  * @property string $name
  * @property string|null $code
  * @property string|null $category
+ * @property string|null $brand
  * @property string $item_type
  * @property string|null $unit
  * @property string $price
+ * @property string|null $min_price
+ * @property string|null $max_price
  * @property string $tax_rate
  * @property string|null $hsn
  * @property string|null $description
@@ -41,7 +44,7 @@ use Illuminate\Support\Carbon;
  * @property Carbon|null $updated_at
  */
 #[Fillable([
-    'department_id', 'name', 'code', 'category', 'item_type', 'unit', 'price', 'tax_rate',
+    'department_id', 'name', 'code', 'category', 'brand', 'item_type', 'unit', 'price', 'min_price', 'max_price', 'tax_rate',
     'hsn', 'description', 'keywords', 'fixed_price', 'max_discount_percent', 'image_id',
     'datasheet', 'version', 'family_id', 'created_by', 'updated_by', 'archived_at',
 ])]
@@ -77,6 +80,8 @@ class Item extends Model
     {
         return [
             'price' => 'decimal:2',
+            'min_price' => 'decimal:2',
+            'max_price' => 'decimal:2',
             'tax_rate' => 'decimal:2',
             'max_discount_percent' => 'decimal:2',
             'fixed_price' => 'boolean',
@@ -179,10 +184,148 @@ class Item extends Model
         return round($total, 2);
     }
 
+    /**
+     * What a salesman may charge: the item's own lowest, usual and highest
+     * price, plus the same three for each priced choice. Null when the item
+     * carries no range, or its price is fixed.
+     *
+     * @return array{min: float, price: float, max: float, factors: list<array{name: string, options: list<string>, min: list<float>, price: list<float>, max: list<float>}>}|null
+     */
+    public function priceBounds(): ?array
+    {
+        if ($this->fixed_price) {
+            return null;
+        }
+
+        $price = (float) $this->price;
+        $ranged = $this->min_price !== null || $this->max_price !== null;
+        $factors = [];
+
+        foreach ($this->specRows as $row) {
+            $prices = $row->pricedChoices();
+            if ($prices === null) {
+                continue;
+            }
+            $ranged = $ranged || $row->option_min_prices !== null || $row->option_max_prices !== null;
+            $factors[] = [
+                'name' => $row->name,
+                'options' => $row->options ?? [],
+                'min' => $row->option_min_prices ?? $prices,
+                'price' => $prices,
+                'max' => $row->option_max_prices ?? $prices,
+            ];
+        }
+
+        if (! $ranged) {
+            return null;
+        }
+
+        return [
+            'min' => $this->min_price === null ? $price : (float) $this->min_price,
+            'price' => $price,
+            'max' => $this->max_price === null ? $price : (float) $this->max_price,
+            'factors' => $factors,
+        ];
+    }
+
+    /**
+     * The allowed unit price for the choices on a line. A priced spec whose
+     * value is not one of its choices (typed, or removed) allows the whole
+     * span of its choices.
+     *
+     * @param  list<array<string, mixed>>  $lineRows
+     * @return array{min: float, max: float}|null
+     */
+    public function priceRange(array $lineRows): ?array
+    {
+        $bounds = $this->priceBounds();
+        if ($bounds === null) {
+            return null;
+        }
+
+        $picked = [];
+        foreach ($lineRows as $row) {
+            $picked[mb_strtolower(trim((string) ($row['name'] ?? '')))] = mb_strtolower(trim((string) ($row['value'] ?? '')));
+        }
+
+        $min = $bounds['min'];
+        $max = $bounds['max'];
+        foreach ($bounds['factors'] as $factor) {
+            $value = $picked[mb_strtolower(trim($factor['name']))] ?? null;
+            $at = null;
+            foreach ($factor['options'] as $position => $option) {
+                if ($value !== null && mb_strtolower(trim($option)) === $value) {
+                    $at = $position;
+
+                    break;
+                }
+            }
+            $min += $at === null ? (float) min($factor['min'] ?: [0]) : (float) ($factor['min'][$at] ?? 0);
+            $max += $at === null ? (float) max($factor['max'] ?: [0]) : (float) ($factor['max'][$at] ?? 0);
+        }
+
+        return ['min' => round($min, 2), 'max' => round($max, 2)];
+    }
+
     /** True when any spec of the item carries prices for its choices. */
     public function hasOptionPrices(): bool
     {
         return $this->specRows->contains(fn (ItemSpecRow $row): bool => $row->pricedChoices() !== null);
+    }
+
+    /**
+     * Every brand the item is found by: its own, the "Brand" spec and that
+     * spec's choices, one spelling of each.
+     *
+     * @return list<string>
+     */
+    public function brands(): array
+    {
+        $names = [(string) $this->brand];
+        foreach ($this->specRows as $row) {
+            if (mb_strtolower(trim($row->name)) === 'brand') {
+                $names = [...$names, (string) $row->value, ...($row->options ?? [])];
+            }
+        }
+
+        $out = [];
+        foreach ($names as $name) {
+            $name = trim($name);
+            if ($name !== '') {
+                $out[mb_strtolower($name)] ??= $name;
+            }
+        }
+
+        return array_values($out);
+    }
+
+    public function hasBrand(string $brand): bool
+    {
+        return in_array(mb_strtolower($brand), array_map('mb_strtolower', $this->brands()), true);
+    }
+
+    /**
+     * The "Brand" spec when it offers a choice: what a consumable added under
+     * another item can be bought as, and what each brand adds.
+     *
+     * @return array{name: string, value: string, options: list<string>, prices: list<float>}|null
+     */
+    public function brandChoice(): ?array
+    {
+        $row = $this->specRows->first(fn (ItemSpecRow $row): bool => mb_strtolower(trim($row->name)) === 'brand' && count($row->options ?? []) > 1);
+        if ($row === null) {
+            return null;
+        }
+
+        $options = $row->options ?? [];
+        $value = trim((string) $row->value);
+
+        return [
+            'name' => $row->name,
+            'value' => in_array($value, $options, true) ? $value : $options[0],
+            'options' => $options,
+            'prices' => $row->option_prices ?? array_fill(0, count($options), 0.0),
+        ];
     }
 
     /** "6 kW · Raycus · 1500 x 3000 mm": the key specs that have a value. */

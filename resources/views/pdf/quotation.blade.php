@@ -223,7 +223,7 @@
             @php($rowKey = 'r'.$lineIndex)
             @if (! $hand->hidden($rowKey))
             <tr>
-                @php($itemImage = $quotation->hide_images ? null : $imageStore->dataUri($item->image))
+                @php($itemImage = $quotation->hide_images || $item->hide_image ? null : $imageStore->dataUri($item->image))
                 @foreach ($columns as $column)
                     @switch($column)
                         @case('item')

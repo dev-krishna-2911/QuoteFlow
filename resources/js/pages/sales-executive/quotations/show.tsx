@@ -70,6 +70,7 @@ type Item = {
     product_id?: number | null;
     item_id?: number | null;
     attach_datasheet?: boolean;
+    hide_image?: boolean;
     datasheet_urls?: string[];
     sku: string | null;
     description: string | null;
@@ -689,6 +690,7 @@ export default function ShowQuotation({
                                                             <tr className="border-b border-slate-100 align-top last:border-0">
                                                                 <td className="py-2 pr-3">
                                                                     {!quotation.hide_images &&
+                                                                        !item.hide_image &&
                                                                         item.image_url && (
                                                                             <img
                                                                                 src={

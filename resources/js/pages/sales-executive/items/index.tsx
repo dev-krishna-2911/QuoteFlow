@@ -44,6 +44,7 @@ type ItemRow = {
     name: string;
     code: string | null;
     category: string | null;
+    brand: string | null;
     item_type: string;
     type_label: string;
     unit: string | null;
@@ -66,6 +67,7 @@ type ItemRow = {
 type Filters = {
     search: string;
     category: string;
+    brand: string;
     type: string;
     archived: boolean;
     incomplete: boolean;
@@ -85,6 +87,7 @@ export default function ItemsIndex({
     templatesCount,
     categories,
     categoryCounts,
+    brands,
     types,
     filters,
     specFilters,
@@ -96,6 +99,7 @@ export default function ItemsIndex({
     categories: string[];
     /** Items per category (archived ones too), for the delete-category check. */
     categoryCounts: Record<string, number>;
+    brands: string[];
     types: Record<string, string>;
     filters: Filters;
     specFilters: string[];
@@ -127,6 +131,13 @@ export default function ItemsIndex({
         };
     }, []);
 
+    // A new item starts in the category (and type) being looked at.
+    const preset = new URLSearchParams({
+        ...(filters.category ? { category: filters.category } : {}),
+        ...(filters.type ? { type: filters.type } : {}),
+    }).toString();
+    const createUrl = `${BASE}/create${preset ? `?${preset}` : ''}`;
+
     const apply = (overrides: Partial<Filters> = {}) => {
         const next = { ...filters, search, ...overrides };
         router.get(
@@ -134,6 +145,7 @@ export default function ItemsIndex({
             {
                 search: next.search || undefined,
                 category: next.category || undefined,
+                brand: next.brand || undefined,
                 type: next.type || undefined,
                 archived: next.archived ? 1 : undefined,
                 incomplete: next.incomplete ? 1 : undefined,
@@ -145,6 +157,7 @@ export default function ItemsIndex({
     const filtered =
         filters.search !== '' ||
         filters.category !== '' ||
+        filters.brand !== '' ||
         filters.type !== '' ||
         filters.incomplete;
 
@@ -239,7 +252,7 @@ export default function ItemsIndex({
                                     asChild
                                     className="bg-blue-600 hover:bg-blue-700"
                                 >
-                                    <Link href={`${BASE}/create`}>
+                                    <Link href={createUrl}>
                                         <Plus className="size-4" />
                                         Add item
                                     </Link>
@@ -332,6 +345,18 @@ export default function ItemsIndex({
                                     ))}
                                 </SelectContent>
                             </Select>
+                            {abilities.manage && filters.category !== '' ? (
+                                <Button
+                                    asChild
+                                    variant="outline"
+                                    className="h-10 shrink-0 border-blue-200 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                                >
+                                    <Link href={createUrl}>
+                                        <Plus className="size-4" />
+                                        Add to this category
+                                    </Link>
+                                </Button>
+                            ) : null}
                             {abilities.manage &&
                             filters.category !== '' &&
                             (categoryCounts[filters.category] ?? 0) > 0 ? (
@@ -348,6 +373,36 @@ export default function ItemsIndex({
                                 >
                                     <Trash2 className="size-4" />
                                 </Button>
+                            ) : null}
+                            {brands.length > 0 ? (
+                                <Select
+                                    value={filters.brand || 'all'}
+                                    onValueChange={(value) =>
+                                        apply({
+                                            brand: value === 'all' ? '' : value,
+                                        })
+                                    }
+                                >
+                                    <SelectTrigger
+                                        className="h-10 w-[160px] border-slate-300"
+                                        aria-label="Brand"
+                                    >
+                                        <SelectValue placeholder="All brands" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="all">
+                                            All brands
+                                        </SelectItem>
+                                        {brands.map((brand) => (
+                                            <SelectItem
+                                                key={brand}
+                                                value={brand}
+                                            >
+                                                {brand}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
                             ) : null}
                             <Select
                                 value={filters.type || 'all'}
@@ -676,7 +731,12 @@ function ItemTableRow({
                             {item.name}
                         </span>
                         <span className="block text-xs text-slate-500">
-                            {[item.code, item.category, item.type_label]
+                            {[
+                                item.code,
+                                item.brand,
+                                item.category,
+                                item.type_label,
+                            ]
                                 .filter(Boolean)
                                 .join(' · ')}
                         </span>

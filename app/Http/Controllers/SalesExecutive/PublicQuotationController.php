@@ -227,7 +227,8 @@ class PublicQuotationController extends Controller
                     : [],
                 'spec_rows' => array_values(array_filter($item->spec_rows ?? [], fn (array $row): bool => $row['is_printed'])),
                 'group_id' => $item->group_id,
-                'image_url' => $imageUrl($item->image_id),
+                // A hidden picture's address is not sent to the customer at all.
+                'image_url' => $item->hide_image ? null : $imageUrl($item->image_id),
                 'name' => $item->name,
                 'sku' => $item->sku,
                 'description' => $item->description,

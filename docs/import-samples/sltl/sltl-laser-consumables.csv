@@ -1,0 +1,13 @@
+Item name,Model / code,Category,Brand,Item type,Unit,Price,Min price,Max price,Description,Image,Section,Parameter,Value,Spec unit,Options,Follows,Key,Print,Option prices,Option min prices,Option max prices
+Laser cutting nozzle (pack of 10),NOZZLE-10,Laser consumables,SLTL,Consumable,set,,,,Copper nozzles for fiber laser cutting heads.,nozzle.png,Nozzle,Nozzle size,1.5,mm,1.0 | 1.5 | 2.0 | 3.0,,Yes,Yes,45 | 45 | 50 | 60,40 | 40 | 45 | 55,50 | 50 | 55 | 65
+,,,,,,,,,,,General,Brand,SLTL,,SLTL | Brand B | Brand C,,No,Yes,0 | 5 | 10,0 | 0 | 5,0 | 10 | 15
+Protective lens window (pack of 5),LENS-PROT,Laser consumables,SLTL,Consumable,set,,,,Cover glass that protects the cutting head optics.,protective-lens.png,Optics,Lens diameter,37,mm,27.9 | 37,,Yes,Yes,95 | 130,85 | 115,105 | 145
+,,,,,,,,,,,General,Brand,SLTL,,SLTL | Brand B | Brand C,,No,Yes,0 | 10 | 15,0 | 5 | 10,0 | 15 | 20
+Ceramic nozzle holder,CERAMIC-RING,Laser consumables,SLTL,Consumable,nos,35,30,40,Ceramic ring between the nozzle and the cutting head.,ceramic-ring.png,Head,Compatibility,Fiber cutting head,,,,Yes,Yes,,,
+,,,,,,,,,,,General,Brand,SLTL,,SLTL | Brand B | Brand C,,No,Yes,0 | 5 | 10,0 | 0 | 5,0 | 10 | 15
+Focusing lens,LENS-FOCUS,Laser consumables,SLTL,Consumable,nos,220,200,240,Replacement focusing lens for the cutting head.,focusing-lens.png,Optics,Focal length,150,mm,,,Yes,Yes,,,
+,,,,,,,,,,,General,Brand,SLTL,,SLTL | Brand B | Brand C,,No,Yes,0 | 20 | 35,0 | 15 | 30,0 | 25 | 40
+Optics cleaning kit,CLEAN-KIT,Laser consumables,SLTL,Consumable,set,40,35,45,"Swabs, wipes and solvent for cleaning lenses.",cleaning-kit.png,Kit,Contents,"Swabs, wipes, solvent",,,,Yes,Yes,,,
+,,,,,,,,,,,General,Brand,SLTL,,SLTL | Brand B | Brand C,,No,Yes,0 | 5 | 10,0 | 0 | 5,0 | 10 | 15
+F-Theta lens protector,FTHETA-COVER,Laser consumables,SLTL,Consumable,nos,60,55,65,Protective glass for marking machine F-Theta lenses.,ftheta-protector.png,Optics,Fits,Fiber marking machines,,,,Yes,Yes,,,
+,,,,,,,,,,,General,Brand,SLTL,,SLTL | Brand B | Brand C,,No,Yes,0 | 5 | 10,0 | 0 | 5,0 | 10 | 15
