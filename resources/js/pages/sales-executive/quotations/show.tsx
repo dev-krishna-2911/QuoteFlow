@@ -29,6 +29,7 @@ import {
     type QuotationEmailRow,
     type QuotationVersion,
 } from '@/components/sales-executive/quotation-approval';
+import { ApprovalReview } from '@/components/sales-executive/approval-review';
 import { SalesStatusBadge } from '@/components/sales-executive/status-badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -576,6 +577,17 @@ export default function ShowQuotation({
                     ownApprovalBlocked={!!actions.own_approval_blocked}
                     reviewing={reviewing}
                 />
+                {reviewing && (
+                    <ApprovalReview
+                        quotation={quotation}
+                        customer={
+                            quotation.customer?.company ??
+                            quotation.customer?.name ??
+                            null
+                        }
+                        pdfUrl={`${basePath}/${quotation.id}/pdf`}
+                    />
+                )}
                 <VersionChips
                     versions={quotation.versions ?? []}
                     basePath={basePath}

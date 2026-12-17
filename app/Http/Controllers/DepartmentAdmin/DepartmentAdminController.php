@@ -2,17 +2,24 @@
 
 namespace App\Http\Controllers\DepartmentAdmin;
 
+use App\Actions\SalesExecutive\CompanyProfile;
 use App\Actions\SuperAdmin\FeatureEntitlementService;
+use App\Actions\SuperAdmin\RecordAuditLog;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
+use App\Models\Customer;
 use App\Models\Department;
 use App\Models\DepartmentMembership;
+use App\Models\Item;
+use App\Models\Lead;
+use App\Models\Quotation;
 use App\Models\Role;
 use App\Models\User;
 use App\Support\Feature;
-use Illuminate\Database\Query\Builder;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rules\Password;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -33,20 +40,26 @@ class DepartmentAdminController extends Controller
             'stats' => [
                 // All metrics scoped to the authenticated admin's department; none platform-wide.
                 'totalEmployees' => $department->memberships()->where('status', DepartmentMembership::STATUS_ACTIVE)->count(),
-                'totalAdmins' => $department->memberships()->where('status', DepartmentMembership::STATUS_ACTIVE)->whereHas('role', fn ($q) => $q->where('slug', Role::DEPARTMENT_ADMIN))->count(),
-                // No products/customers/quotations tables in this codebase; nothing invented.
-                'totalProducts' => $this->countTable('products', fn ($q) => $q->where('department_id', $department->id)),
-                'totalCustomers' => $this->countTable('customers', fn ($q) => $q->where('department_id', $department->id)),
-                'totalQuotations' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)),
-                'pendingApproval' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'pending_approval')),
-                'approved' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'approved')),
-                'approvedQuotations' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'approved')),
-                'rejected' => $this->countTable('quotations', fn ($q) => $q->where('department_id', $department->id)->where('status', 'rejected')),
-                'totalQuotationValue' => $this->sumTable('quotations', fn ($q) => $q->where('department_id', $department->id)),
-                'hasProductData' => Schema::hasTable('products'),
-                'hasCustomerData' => Schema::hasTable('customers'),
-                'hasQuotationData' => Schema::hasTable('quotations'),
+                'totalItems' => Item::query()->where('department_id', $department->id)->whereNull('archived_at')->count(),
+                'totalCustomers' => Customer::query()->where('department_id', $department->id)->count(),
+                'totalQuotations' => Quotation::query()->where('department_id', $department->id)->latestRevision()->count(),
+                'pendingApproval' => Quotation::query()->where('department_id', $department->id)->latestRevision()->where('status', Quotation::STATUS_PENDING_APPROVAL)->count(),
+                'accepted' => Quotation::query()->where('department_id', $department->id)->latestRevision()->where('status', Quotation::STATUS_ACCEPTED)->count(),
+                'openLeads' => Lead::query()->where('department_id', $department->id)->whereNull('archived_at')->whereNotIn('status', [Lead::STATUS_WON, Lead::STATUS_LOST])->count(),
             ],
+            // One row per currency: different currencies are never added together.
+            'values' => Quotation::query()->where('department_id', $department->id)->latestRevision()
+                ->selectRaw('currency, sum(total) as value')->groupBy('currency')->toBase()->get()
+                ->map(fn (object $row): array => ['currency' => $row->currency ?: 'USD', 'value' => round((float) $row->value, 2)])->all(),
+            'pending' => Quotation::query()->where('department_id', $department->id)->latestRevision()
+                ->where('status', Quotation::STATUS_PENDING_APPROVAL)->latest('id')->limit(5)->get()
+                ->map(fn (Quotation $quotation): array => [
+                    'id' => $quotation->id,
+                    'number' => $quotation->quotation_number,
+                    'customer' => $quotation->customer_company ?: $quotation->customer_name,
+                    'total' => (float) $quotation->total,
+                    'currency' => $quotation->currency ?: 'USD',
+                ])->all(),
             'recentDepartmentActivities' => AuditLog::query()
                 ->with(['actor:id,name,email'])
                 ->where('department_id', $department->id)
@@ -140,34 +153,91 @@ class DepartmentAdminController extends Controller
 
         return Inertia::render('department-admin/activity', [
             'department' => $this->departmentPayload($department),
-            'events' => AuditLog::query()->with('actor:id,name,email')->where('department_id', $department->id)->latest('id')->limit(50)->get()->all(),
-            'hasJobMonitoring' => false,
-        ]);
-    }
-
-    public function reports(Request $request): Response
-    {
-        $department = $this->assignedDepartment($request);
-
-        return Inertia::render('department-admin/reports', [
-            'department' => $this->departmentPayload($department),
-            'report' => [
-                'totalEmployees' => $department->memberships()->where('status', DepartmentMembership::STATUS_ACTIVE)->count(),
-                'auditEvents' => AuditLog::where('department_id', $department->id)->count(),
-                'hasQuotationData' => Schema::hasTable('quotations'),
-                'hasCustomerData' => Schema::hasTable('customers'),
-            ],
+            'events' => AuditLog::query()->with('actor:id,name')->where('department_id', $department->id)->latest('id')->paginate(25)->through(fn (AuditLog $log): array => [
+                'id' => $log->id,
+                'actor' => $log->actor_label ?? $log->actor?->name,
+                'action' => $log->action,
+                'result' => $log->result,
+                'createdAt' => $log->created_at?->toIso8601String(),
+            ]),
         ]);
     }
 
     public function settings(Request $request): Response
     {
         return Inertia::render('department-admin/settings', [
-            'department' => $this->departmentPayload($this->assignedDepartment($request)),
+            'department' => $this->departmentPayload($department = $this->assignedDepartment($request)),
+            'features' => collect(app(FeatureEntitlementService::class)->featureAccess($request->user(), $department))
+                ->except(Feature::DEPARTMENT_ACTIVE)
+                ->map(fn (bool $on, string $key): array => [
+                    'label' => Feature::MVP_LABELS[$key] ?? $key,
+                    'description' => Feature::MVP_DESCRIPTIONS[$key] ?? '',
+                    'enabled' => $on,
+                ])->values()->all(),
+            // Who the permission switches may act on: sales employees, never an admin.
+            'employees' => User::query()
+                ->whereHas('memberships', fn ($query) => $query
+                    ->where('department_id', $department->id)
+                    ->where('status', DepartmentMembership::STATUS_ACTIVE)
+                    ->whereHas('role', fn ($role) => $role->where('slug', Role::SALES_EXECUTIVE)))
+                ->orderBy('name')
+                ->get()
+                ->reject(fn (User $user): bool => $user->isDepartmentAdmin($department) || $user->isSuperAdmin())
+                ->map(fn (User $user): array => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email])
+                ->values()
+                ->all(),
+            'passwordRules' => Password::defaults()->toPasswordRulesString(),
+            'logo' => [
+                'url' => app(CompanyProfile::class)->get($department)['logo_url'],
+                'own' => $department->logo_path !== null,
+            ],
         ]);
     }
 
-    private function assignedDepartment(Request $request): Department
+    /** The logo printed on this department's quotations. */
+    public function updateLogo(Request $request, RecordAuditLog $audit): RedirectResponse
+    {
+        $department = $this->assignedDepartment($request);
+        // PNG/JPG only: no safe SVG sanitizer, and dompdf needs a raster picture.
+        $request->validate([
+            'logo' => ['required', 'file', 'image', 'mimes:png,jpg,jpeg', 'max:2048', 'dimensions:max_width=4000,max_height=4000'],
+        ]);
+
+        $path = $request->file('logo')->store('department-logo', 'public');
+
+        if (! is_string($path)) {
+            return back()->withErrors(['logo' => 'The logo could not be stored. Your current logo was kept.']);
+        }
+
+        $this->replaceLogo($request, $audit, $department, $path);
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Quotation logo saved.']);
+
+        return back();
+    }
+
+    public function removeLogo(Request $request, RecordAuditLog $audit): RedirectResponse
+    {
+        $this->replaceLogo($request, $audit, $this->assignedDepartment($request), null);
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Department logo removed.']);
+
+        return back();
+    }
+
+    private function replaceLogo(Request $request, RecordAuditLog $audit, Department $department, ?string $path): void
+    {
+        $previous = $department->logo_path;
+        $department->forceFill(['logo_path' => $path])->save();
+
+        if ($previous !== null) {
+            Storage::disk('public')->delete($previous);
+        }
+
+        $audit->fromRequest($request, 'department.logo_changed', Department::class, $department->id, $department->id, 'success', [
+            'path' => $path,
+        ]);
+    }
+
+    protected function assignedDepartment(Request $request): Department
     {
         $user = $request->user();
 
@@ -188,7 +258,7 @@ class DepartmentAdminController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function departmentPayload(Department $department): array
+    protected function departmentPayload(Department $department): array
     {
         return [
             'id' => $department->id,
@@ -197,32 +267,5 @@ class DepartmentAdminController extends Controller
             'description' => $department->description,
             'status' => $department->status,
         ];
-    }
-
-    private function countTable(string $table, callable $scope): ?int
-    {
-        if (! Schema::hasTable($table)) {
-            return null;
-        }
-
-        return $scope(\DB::table($table))->count();
-    }
-
-    private function sumTable(string $table, callable $scope): ?float
-    {
-        if (! Schema::hasTable($table)) {
-            return null;
-        }
-
-        /** @var Builder $query */
-        $query = $scope(\DB::table($table));
-        // Try common total columns; real schema unknown → null when unsupported.
-        foreach (['total', 'total_amount', 'amount', 'value', 'grand_total'] as $column) {
-            if (Schema::hasColumn($table, $column)) {
-                return (float) (clone $query)->sum($column);
-            }
-        }
-
-        return null;
     }
 }

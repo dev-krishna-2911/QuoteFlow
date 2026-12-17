@@ -5,7 +5,7 @@ import { CSVImportModal } from '@/components/department-admin/csv-import-modal';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatMoney } from '@/lib/format';
 
 type Dept = {
     id: number;
@@ -16,17 +16,19 @@ type Dept = {
 };
 type Stats = {
     totalEmployees: number;
-    totalAdmins: number;
-    totalProducts: number | null;
-    totalCustomers: number | null;
-    totalQuotations: number | null;
-    pendingApproval: number | null;
-    approved: number | null;
-    rejected: number | null;
-    totalQuotationValue: number | null;
-    hasProductData: boolean;
-    hasCustomerData: boolean;
-    hasQuotationData: boolean;
+    totalItems: number;
+    totalCustomers: number;
+    totalQuotations: number;
+    pendingApproval: number;
+    accepted: number;
+    openLeads: number;
+};
+type Pending = {
+    id: number;
+    number: string;
+    customer: string | null;
+    total: number;
+    currency: string;
 };
 type Activity = {
     id: number;
@@ -36,81 +38,36 @@ type Activity = {
     createdAt: string | null;
 };
 
-function kpi(label: string, value: number | string, hint?: string) {
-    return { label, value, hint };
-}
-
 export default function DepartmentAdminDashboard({
     department,
     stats,
     recentDepartmentActivities,
+    values,
+    pending,
     canImportCsv = false,
 }: {
     department: Dept;
     stats: Stats;
     recentDepartmentActivities: Activity[];
+    values: { currency: string; value: number }[];
+    pending: Pending[];
     canImportCsv?: boolean;
 }) {
     const [addOpen, setAddOpen] = useState(false);
     const [csvOpen, setCsvOpen] = useState(false);
 
-    const unavailable = (
-        has: boolean,
-        v: number | null | undefined,
-        _noTable: string,
-    ) => (has ? (v ?? 0) : ('Unavailable' as const));
-
-    const cards = [
-        kpi('Total Employees', stats.totalEmployees),
-        kpi(
-            'Total Products',
-            unavailable(stats.hasProductData, stats.totalProducts, 'products'),
-            stats.hasProductData ? undefined : 'no products table',
-        ),
-        kpi(
-            'Total Customers',
-            unavailable(
-                stats.hasCustomerData,
-                stats.totalCustomers,
-                'customers',
-            ),
-            stats.hasCustomerData ? undefined : 'no customers table',
-        ),
-        kpi(
-            'Total Quotations',
-            unavailable(
-                stats.hasQuotationData,
-                stats.totalQuotations,
-                'quotations',
-            ),
-            stats.hasQuotationData ? undefined : 'no quotations table',
-        ),
-        kpi(
+    const cards: [string, number, string][] = [
+        ['Employees', stats.totalEmployees, '/department-admin/employees'],
+        ['Products & Services', stats.totalItems, '/sales-executive/items'],
+        ['Customers', stats.totalCustomers, '/sales-executive/customers'],
+        ['Quotations', stats.totalQuotations, '/sales-executive/quotations'],
+        [
             'Pending Approval',
-            unavailable(
-                stats.hasQuotationData,
-                stats.pendingApproval,
-                'quotations',
-            ),
-            stats.hasQuotationData ? undefined : 'no quotations table',
-        ),
-        kpi(
-            'Approved',
-            unavailable(stats.hasQuotationData, stats.approved, 'quotations'),
-            stats.hasQuotationData ? undefined : 'no quotations table',
-        ),
-        kpi(
-            'Rejected',
-            unavailable(stats.hasQuotationData, stats.rejected, 'quotations'),
-            stats.hasQuotationData ? undefined : 'no quotations table',
-        ),
-        kpi(
-            'Total Quotation Value',
-            stats.hasQuotationData
-                ? (stats.totalQuotationValue ?? '—')
-                : 'Unavailable',
-            stats.hasQuotationData ? undefined : 'no quotations table',
-        ),
+            stats.pendingApproval,
+            '/department-admin/quotations',
+        ],
+        ['Accepted', stats.accepted, '/department-admin/reports'],
+        ['Open Leads', stats.openLeads, '/department-admin/leads'],
     ];
 
     return (
@@ -163,27 +120,68 @@ export default function DepartmentAdminDashboard({
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    {cards.map((c) => (
-                        <Card
-                            key={c.label}
-                            className="rounded-2xl border-slate-200 shadow-sm"
-                        >
-                            <CardContent className="p-5">
-                                <p className="text-sm font-medium text-slate-500">
-                                    {c.label}
-                                </p>
-                                <p className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-                                    {c.value}
-                                </p>
-                                {c.hint ? (
-                                    <p className="mt-1 text-xs text-slate-400">
-                                        {c.hint}
+                    {cards.map(([label, value, href]) => (
+                        <Link key={label} href={href}>
+                            <Card className="h-full rounded-2xl border-slate-200 shadow-sm transition-colors hover:border-blue-300">
+                                <CardContent className="p-5">
+                                    <p className="text-sm font-medium text-slate-500">
+                                        {label}
                                     </p>
-                                ) : null}
-                            </CardContent>
-                        </Card>
+                                    <p className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+                                        {value}
+                                    </p>
+                                </CardContent>
+                            </Card>
+                        </Link>
                     ))}
+                    <Card className="h-full rounded-2xl border-slate-200 shadow-sm">
+                        <CardContent className="p-5">
+                            <p className="text-sm font-medium text-slate-500">
+                                Quotation value
+                            </p>
+                            {values.length === 0 ? (
+                                <p className="mt-1 text-2xl font-semibold text-slate-900">
+                                    —
+                                </p>
+                            ) : (
+                                values.map((row) => (
+                                    <p
+                                        key={row.currency}
+                                        className="mt-1 text-lg font-semibold tracking-tight text-slate-900"
+                                    >
+                                        {formatMoney(row.value, row.currency)}
+                                    </p>
+                                ))
+                            )}
+                        </CardContent>
+                    </Card>
                 </div>
+
+                {pending.length > 0 && (
+                    <Card className="rounded-2xl border-amber-200 shadow-sm">
+                        <CardHeader>
+                            <CardTitle className="text-base text-slate-900">
+                                Waiting for approval
+                            </CardTitle>
+                        </CardHeader>
+                        <CardContent className="divide-y divide-slate-100 text-sm">
+                            {pending.map((row) => (
+                                <Link
+                                    key={row.id}
+                                    href={`/department-admin/quotations/${row.id}`}
+                                    className="flex flex-wrap justify-between gap-2 py-2.5 hover:text-blue-700"
+                                >
+                                    <span className="font-medium">
+                                        {row.number} · {row.customer}
+                                    </span>
+                                    <span className="tabular-nums">
+                                        {formatMoney(row.total, row.currency)}
+                                    </span>
+                                </Link>
+                            ))}
+                        </CardContent>
+                    </Card>
+                )}
 
                 <Card className="rounded-2xl border-slate-200 shadow-sm">
                     <CardHeader>
@@ -216,15 +214,6 @@ export default function DepartmentAdminDashboard({
                         )}
                     </CardContent>
                 </Card>
-
-                {!stats.hasQuotationData && (
-                    <p className="text-sm text-slate-400">
-                        Product, customer, and quotation metrics are
-                        unavailable: no matching tables exist. Nothing is
-                        invented; employee counts are real and
-                        department-scoped.
-                    </p>
-                )}
             </div>
 
             <AddEmployeeModal

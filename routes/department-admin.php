@@ -2,9 +2,10 @@
 
 use App\Http\Controllers\DepartmentAdmin\DepartmentAdminController;
 use App\Http\Controllers\DepartmentAdmin\DepartmentAdminEmployeeController;
+use App\Http\Controllers\DepartmentAdmin\DepartmentInsightsController;
+use App\Http\Controllers\DepartmentAdmin\DepartmentMessageController;
 use App\Http\Controllers\SalesExecutive\QuotationController;
 use Illuminate\Support\Facades\Route;
-use Inertia\Inertia;
 
 Route::middleware(['auth', 'verified', 'department_admin'])
     ->prefix('department-admin')
@@ -28,11 +29,25 @@ Route::middleware(['auth', 'verified', 'department_admin'])
         Route::post('employees/{employee}/deactivate', [DepartmentAdminEmployeeController::class, 'deactivate'])->name('employees.deactivate');
         Route::post('employees/{employee}/remove', [DepartmentAdminEmployeeController::class, 'remove'])->name('employees.remove');
 
-        Route::get('activity', [DepartmentAdminController::class, 'activity'])->name('activity');
-        Route::get('reports', [DepartmentAdminController::class, 'reports'])->name('reports');
-        Route::get('settings', [DepartmentAdminController::class, 'settings'])->name('settings');
+        Route::get('employees/{employee}/permissions', [DepartmentAdminEmployeeController::class, 'permissions'])->name('employees.permissions');
+        Route::put('employees/{employee}/permissions', [DepartmentAdminEmployeeController::class, 'updatePermission'])->middleware('throttle:60,1')->name('employees.permissions.update');
 
-        Route::get('integrations', fn () => Inertia::render('department-admin/unavailable', ['title' => 'Integrations']))->middleware('feature_enabled:ERP_API_INTEGRATION')->name('integrations');
+        Route::get('messages', [DepartmentMessageController::class, 'index'])->name('messages');
+        Route::middleware('throttle:30,1')->group(function (): void {
+            Route::post('messages/broadcast', [DepartmentMessageController::class, 'broadcast'])->name('messages.broadcast');
+            Route::post('messages/{employee}', [DepartmentMessageController::class, 'store'])->name('messages.store');
+        });
+
+        Route::get('activity', [DepartmentAdminController::class, 'activity'])->name('activity');
+        Route::get('reports', [DepartmentInsightsController::class, 'reports'])->name('reports');
+        Route::get('reports/export', [DepartmentInsightsController::class, 'exportReport'])->middleware('feature_enabled:CSV_EXPORT')->name('reports.export');
+        Route::get('leads', [DepartmentInsightsController::class, 'leads'])->name('leads');
+        Route::get('pricing', [DepartmentInsightsController::class, 'pricing'])->name('pricing');
+        Route::get('settings', [DepartmentAdminController::class, 'settings'])->name('settings');
+        Route::post('settings/logo', [DepartmentAdminController::class, 'updateLogo'])->middleware('throttle:20,1')->name('settings.logo.update');
+        Route::delete('settings/logo', [DepartmentAdminController::class, 'removeLogo'])->name('settings.logo.destroy');
+
+        Route::get('integrations', [DepartmentInsightsController::class, 'integrations'])->middleware('feature_enabled:ERP_API_INTEGRATION')->name('integrations');
 
         // Quotations waiting for approval and the read-only review page (D-F).
         // Approve and Return post to the shared approval routes.
@@ -44,8 +59,8 @@ Route::middleware(['auth', 'verified', 'department_admin'])
             ->middleware('throttle:240,1')
             ->name('quotations.image');
 
-        // Nav targets with no backing table/module in this app → honest unavailable.
-        foreach (['products-services', 'customers', 'pricing', 'quotation-templates'] as $module) {
-            Route::get($module, fn () => Inertia::render('department-admin/unavailable', ['title' => ucwords(str_replace('-', ' ', $module))]))->name($module);
-        }
+        // These modules live under Manage Quotations; old links keep working.
+        Route::redirect('customers', '/sales-executive/customers')->name('customers');
+        Route::redirect('products-services', '/sales-executive/items')->name('products-services');
+        Route::redirect('quotation-templates', '/sales-executive/layouts')->name('quotation-templates');
     });

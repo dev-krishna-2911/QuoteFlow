@@ -1,3 +1,4 @@
+import { PermissionsDialog } from '@/components/department-admin/permissions-dialog';
 import { Head, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
 import { AddEmployeeModal } from '@/components/department-admin/add-employee-modal';
@@ -51,6 +52,9 @@ export default function DepartmentAdminEmployees({
         null,
     );
     const [removeTarget, setRemoveTarget] = useState<Employee | null>(null);
+    const [permissionTarget, setPermissionTarget] = useState<Employee | null>(
+        null,
+    );
     const [viewTarget, setViewTarget] = useState<Employee | null>(null);
     const [editTarget, setEditTarget] = useState<Employee | null>(null);
     const [editName, setEditName] = useState('');
@@ -253,6 +257,17 @@ export default function DepartmentAdminEmployees({
                                                         {emp.roleSlug !==
                                                         'department-admin' ? (
                                                             <>
+                                                                <Button
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    onClick={() =>
+                                                                        setPermissionTarget(
+                                                                            emp,
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    Permissions
+                                                                </Button>
                                                                 <Button
                                                                     variant="outline"
                                                                     size="sm"
@@ -509,6 +524,10 @@ export default function DepartmentAdminEmployees({
                     </p>
                 </div>
             </SimpleConfirm>
+            <PermissionsDialog
+                employee={permissionTarget}
+                onClose={() => setPermissionTarget(null)}
+            />
         </>
     );
 }

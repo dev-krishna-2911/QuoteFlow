@@ -1,8 +1,13 @@
 <?php
 
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Laravel\Fortify\Contracts\LoginResponse;
 
-Route::inertia('/', 'welcome')->name('home');
+// The site opens on the login page; someone already signed in goes to their own dashboard.
+Route::get('/', fn (Request $request) => $request->user() === null
+    ? redirect()->route('login')
+    : app(LoginResponse::class)->toResponse($request))->name('home');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::inertia('dashboard', 'dashboard')->name('dashboard');

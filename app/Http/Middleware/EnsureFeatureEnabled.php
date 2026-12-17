@@ -79,21 +79,6 @@ class EnsureFeatureEnabled
             }
         }
 
-        // Explicit `department` route value (not trusted user input for ownership; re-checked in service).
-        $requestDepartment = $request->route($departmentParameter) ?? $request->input($departmentParameter);
-
-        if ($requestDepartment instanceof Department) {
-            return $requestDepartment;
-        }
-
-        if (is_numeric($requestDepartment)) {
-            $found = Department::find((int) $requestDepartment);
-
-            if ($found instanceof Department) {
-                return $found;
-            }
-        }
-
         $user = $request->user();
 
         if ($user instanceof User && $user->hasDepartmentAdminRole()) {

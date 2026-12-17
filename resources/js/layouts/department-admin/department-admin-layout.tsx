@@ -1,5 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { Bell, ChevronRight, Menu } from 'lucide-react';
+import { ChevronRight, Menu } from 'lucide-react';
+import { MessageBell } from '@/components/messages/message-bell';
 import { useState } from 'react';
 import PlatformLogo from '@/components/platform-logo';
 import { UserMenuContent } from '@/components/user-menu-content';
@@ -173,15 +174,7 @@ export default function DepartmentAdminLayout({
                     </div>
 
                     <div className="flex items-center gap-2 sm:gap-3">
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Notifications"
-                            className="relative text-slate-500 hover:text-slate-700"
-                        >
-                            <Bell className="size-5" aria-hidden />
-                        </Button>
+                        <MessageBell href="/department-admin/messages" />
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                                 <button

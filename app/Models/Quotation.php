@@ -67,6 +67,7 @@ use Illuminate\Support\Carbon;
  * @property int|null $submitted_by
  * @property Carbon|null $submitted_at
  * @property string|null $submit_message
+ * @property list<int>|null $annexure
  * @property int|null $approved_by
  * @property int|null $returned_by
  * @property Carbon|null $returned_at
@@ -87,7 +88,7 @@ use Illuminate\Support\Carbon;
     'issue_date', 'valid_until', 'subtotal', 'discount_total',
     'additional_charges_total', 'additional_tax_total', 'tax_total', 'total',
     'notes', 'terms', 'payment_terms', 'delivery_terms', 'warranty_terms',
-    'approved_at', 'accepted_at', 'hide_images', 'show_comparison', 'layout_id', 'layout_snapshot', 'profile_snapshot', 'signature_on', 'requirement_text', 'requirement_source',
+    'approved_at', 'accepted_at', 'annexure', 'hide_images', 'show_comparison', 'layout_id', 'layout_snapshot', 'profile_snapshot', 'signature_on', 'requirement_text', 'requirement_source',
     'revision_of', 'revision',
 ])]
 class Quotation extends Model
@@ -203,6 +204,7 @@ class Quotation extends Model
             'submitted_at' => 'datetime',
             'returned_at' => 'datetime',
             'revision' => 'integer',
+            'annexure' => 'array',
             'hide_images' => 'boolean',
             'show_comparison' => 'boolean',
             'layout_snapshot' => 'array',
@@ -314,6 +316,15 @@ class Quotation extends Model
             return true;
         }
 
+        if ($this->logoImageId() === $imageId) {
+            return true;
+        }
+
+        // Annexure pages print after the quotation.
+        if (in_array($imageId, $this->annexure ?? [], true)) {
+            return true;
+        }
+
         // Datasheet pages print after the quotation only when ticked on the line (A14).
         if ($this->items()->where('attach_datasheet', true)->get(['datasheet'])->contains(
             fn (QuotationItem $line): bool => in_array($imageId, $line->datasheet ?? [], true),
@@ -329,6 +340,9 @@ class Quotation extends Model
             || $this->groups()->where('image_id', $imageId)->exists();
     }
 
+    /** How many annexure pages one quotation may carry. */
+    public const MAX_ANNEXURE_PAGES = 10;
+
     /**
      * The signature picture to print, or null (none, or switched off).
      */
@@ -337,6 +351,14 @@ class Quotation extends Model
         $id = $this->profile_snapshot['signature_image_id'] ?? null;
 
         return $this->signature_on && is_int($id) ? $id : null;
+    }
+
+    /** The salesman's own logo, copied from the profile; null = the company logo. */
+    public function logoImageId(): ?int
+    {
+        $id = $this->profile_snapshot['logo_image_id'] ?? null;
+
+        return is_int($id) ? $id : null;
     }
 
     /**
@@ -687,5 +709,21 @@ class Quotation extends Model
             'city' => $this->customer_city ?: $customer?->city,
             'postal_code' => $this->customer_postal_code ?: $customer?->postal_code,
         ];
+    }
+
+    /**
+     * Keep a quotation only when no later revision of it exists (P11).
+     *
+     * @param  Builder<Quotation>  $query
+     */
+    public function scopeLatestRevision(Builder $query): void
+    {
+        $query->whereNotExists(function ($later): void {
+            $later->selectRaw('1')
+                ->from('quotations as later')
+                ->whereColumn('later.department_id', 'quotations.department_id')
+                ->whereRaw('coalesce(later.revision_of, later.id) = coalesce(quotations.revision_of, quotations.id)')
+                ->whereColumn('later.revision', '>', 'quotations.revision');
+        });
     }
 }

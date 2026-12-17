@@ -979,7 +979,7 @@ export function ApprovalBanners({
         banners.push({
             tone: 'border-blue-200 bg-blue-50 text-blue-900',
             icon: Send,
-            text: `Submitted${to}${by} ${formatDateTime(approval.submitted_at)}.${approval.message ? ` “${approval.message}”` : ''}`,
+            text: `Submitted${to}${by}${approval.submitted_at ? ` ${formatDateTime(approval.submitted_at)}` : ''}.${approval.message ? ` “${approval.message}”` : ''}`,
         });
     }
 

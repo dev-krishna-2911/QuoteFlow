@@ -1,7 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import {
     BarChart3,
-    Bell,
     CalendarClock,
     ChevronRight,
     ClipboardList,
@@ -10,9 +9,11 @@ import {
     LayoutDashboard,
     LogOut,
     Menu,
+    MessageSquare,
     UserCircle,
 } from 'lucide-react';
 import { useState } from 'react';
+import { MessageBell } from '@/components/messages/message-bell';
 import PlatformLogo from '@/components/platform-logo';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -50,6 +51,11 @@ const navigationGroups: { label: string; items: NavItem[] }[] = [
                 title: 'Reports',
                 href: '/sales-executive/reports',
                 icon: BarChart3,
+            },
+            {
+                title: 'Messages',
+                href: '/sales-executive/messages',
+                icon: MessageSquare,
             },
             {
                 title: 'My Profile',
@@ -95,11 +101,13 @@ const pageLabels: Record<string, string> = {
     layouts: 'Layouts',
     'quotation-profile': 'Quotation profile',
     items: 'Items',
+    annexures: 'Annexures',
     templates: 'Spec templates',
     fields: 'Fields and values',
     'follow-ups': 'Follow-ups',
     leads: 'Lead Management',
     reports: 'Reports',
+    messages: 'Messages',
     profile: 'My Profile',
     integrations: 'Integrations',
     erp: 'ERP Integration',
@@ -133,6 +141,7 @@ function breadcrumbFor(path: string): string[] {
         segments[0] === 'products' ||
         segments[0] === 'layouts' ||
         segments[0] === 'items' ||
+        segments[0] === 'annexures' ||
         segments[0] === 'quotation-profile'
     ) {
         if (segments[0] === 'items' && /^\d+$/.test(segments[1] ?? '')) {
@@ -175,7 +184,8 @@ function isActive(path: string, href: string): boolean {
             path.startsWith('/sales-executive/customers') ||
             path.startsWith('/sales-executive/products') ||
             path.startsWith('/sales-executive/layouts') ||
-            path.startsWith('/sales-executive/items')
+            path.startsWith('/sales-executive/items') ||
+            path.startsWith('/sales-executive/annexures')
         );
     }
 
@@ -385,30 +395,7 @@ function SalesExecutiveShell({ children }: { children: React.ReactNode }) {
                         </nav>
                     </div>
                     <div className="flex items-center gap-2 sm:gap-3">
-                        <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    aria-label="Notifications"
-                                    className="relative text-slate-500"
-                                >
-                                    <Bell className="size-5" />
-                                    <span className="absolute top-2 right-2 size-1.5 rounded-full bg-blue-600" />
-                                </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-72">
-                                <DropdownMenuLabel>
-                                    Notifications
-                                </DropdownMenuLabel>
-                                <DropdownMenuSeparator />
-                                <div className="px-2 py-3 text-sm text-slate-500">
-                                    No new notifications. Follow-up reminders
-                                    appear here once scheduled.
-                                </div>
-                            </DropdownMenuContent>
-                        </DropdownMenu>
+                        <MessageBell href="/sales-executive/messages" />
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                                 <button

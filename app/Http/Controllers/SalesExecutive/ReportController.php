@@ -191,13 +191,9 @@ class ReportController extends Controller
         $query = Quotation::query()->where('department_id', $department->id);
 
         // Revisions count once: keep a quotation only when no later revision of it exists.
-        $query->when($latestOnly, fn (Builder $builder) => $builder->whereNotExists(function ($later): void {
-            $later->selectRaw('1')
-                ->from('quotations as later')
-                ->whereColumn('later.department_id', 'quotations.department_id')
-                ->whereRaw('coalesce(later.revision_of, later.id) = coalesce(quotations.revision_of, quotations.id)')
-                ->whereColumn('later.revision', '>', 'quotations.revision');
-        }));
+        if ($latestOnly) {
+            $query->latestRevision();
+        }
 
         $query->when($filters['from'] !== '', fn (Builder $builder) => $builder->whereDate('issue_date', '>=', $filters['from']));
         $query->when($filters['to'] !== '', fn (Builder $builder) => $builder->whereDate('issue_date', '<=', $filters['to']));

@@ -13,6 +13,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $code
  * @property string|null $description
  * @property string $status
+ * @property string|null $logo_path
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */

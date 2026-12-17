@@ -39,6 +39,7 @@ class EnsureSalesExecutive
     /** Route-name prefixes (after "sales-executive.") a Department Admin may use: Manage Quotations only. */
     public const ADMIN_ROUTES = [
         'quotations.',
+        'annexures.',
         'quotation-images.',
         'quotation-profile',
         'customers.',

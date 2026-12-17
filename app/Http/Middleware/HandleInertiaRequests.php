@@ -5,7 +5,9 @@ namespace App\Http\Middleware;
 use App\Actions\SalesExecutive\FollowUpDueList;
 use App\Actions\SalesExecutive\SalesExecutiveContext;
 use App\Actions\SalesExecutive\SalesExecutivePermissions;
+use App\Models\DepartmentMessage;
 use App\Models\PlatformSetting;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Middleware;
@@ -51,8 +53,33 @@ class HandleInertiaRequests extends Middleware
             // Sales Executive pages render inside the Department Admin shell for an admin.
             'salesWorkspace' => fn (): string => $request->user()?->hasSalesExecutiveRole() ? 'sales_executive' : 'department_admin',
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
+            'unreadMessages' => fn (): int => $this->unreadMessages($request),
             'followUpsOverdue' => fn (): ?int => $this->followUpsOverdue($request),
         ];
+    }
+
+    /** The bell's badge: unread messages for this person. Never throws. */
+    protected function unreadMessages(Request $request): int
+    {
+        $user = $request->user();
+
+        if (! $user instanceof User) {
+            return 0;
+        }
+
+        try {
+            if ($user->hasSalesExecutiveRole()) {
+                $department = app(SalesExecutiveContext::class)->department($request);
+
+                return DepartmentMessage::query()->unreadForEmployee($department->id, $user->id)->count();
+            }
+
+            $department = $user->departmentAdminDepartment();
+
+            return $department === null ? 0 : DepartmentMessage::query()->unreadFromEmployees($department->id)->count();
+        } catch (\Throwable) {
+            return 0;
+        }
     }
 
     /**

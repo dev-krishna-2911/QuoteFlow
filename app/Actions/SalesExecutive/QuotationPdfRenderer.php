@@ -29,7 +29,7 @@ class QuotationPdfRenderer
 
         $html = View::make('pdf.quotation', [
             'quotation' => $quotation,
-            'company' => $this->companyProfile->get(),
+            'company' => $this->companyProfile->get($quotation->department),
             'department' => $quotation->department,
             'generatedAt' => now(),
         ])->render();

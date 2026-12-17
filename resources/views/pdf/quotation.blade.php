@@ -32,6 +32,7 @@
         body { font-family: "DejaVu Sans", sans-serif; font-size: 11px; color: #0f172a; margin: 0; }
         .page { padding: 26px 30px 40px; }
         header { border-bottom: 2px solid {{ $accent }}; padding-bottom: 12px; }
+        .logo { max-height: 48px; max-width: 220px; margin-bottom: 6px; }
         .brand { font-size: 20px; font-weight: bold; color: {{ $accent }}; }
         .muted { color: #64748b; }
         .row { width: 100%; }
@@ -107,6 +108,10 @@
             <tr>
                 <td>
                     @if ($sectionOn && $showCompany)
+                    @php($ownLogo = $quotation->logoImageId())
+                    @php($logoUri = ($ownLogo ? app(\App\Actions\SalesExecutive\QuotationImageStore::class)->dataUri(\App\Models\QuotationImage::query()->where('department_id', $quotation->department_id)->find($ownLogo)) : null)
+                        ?? app(\App\Actions\SalesExecutive\CompanyProfile::class)->logoDataUri($quotation->department))
+                    @if ($logoUri)<img class="logo" src="{{ $logoUri }}" alt="">@endif
                     <div class="brand">{{ $hand->text('company.name', $from['company_name']) }}</div>
                     @if ($from['company_address'] !== '')
                         <div class="muted">{{ $hand->text('company.address', $from['company_address']) }}</div>
@@ -433,8 +438,8 @@
         @endif
     @endforeach
 
-    {{-- Datasheet pages (A14), after the design's added pages: only lines ticked "add datasheet", pictures of this department. --}}
-    @php($datasheetIds = $quotation->items->where('attach_datasheet', true)->flatMap(fn ($line) => $line->datasheet ?? [])->unique()->values())
+    {{-- Datasheet pages (A14) and then the annexure, after the design's added pages: only lines ticked "add datasheet", pictures of this department. --}}
+    @php($datasheetIds = $quotation->items->where('attach_datasheet', true)->flatMap(fn ($line) => $line->datasheet ?? [])->unique()->values()->concat($quotation->annexure ?? []))
     @php($datasheetImages = $datasheetIds->isEmpty() ? collect() : \App\Models\QuotationImage::query()->where('department_id', $quotation->department_id)->whereIn('id', $datasheetIds)->get()->keyBy('id'))
     {{-- Sized in mm to fit the printable area: dompdf would push an oversized picture on and leave a blank page. --}}
     @php($sheetBox = $own === null ? [165, 230] : [max(40, 210 - $own['margins']['left'] - $own['margins']['right'] - 2), max(60, 297 - $own['margins']['top'] - $own['margins']['bottom'] - 14)])

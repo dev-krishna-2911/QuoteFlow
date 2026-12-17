@@ -1,70 +1,64 @@
-import { Head } from '@inertiajs/react';
-import Heading from '@/components/heading';
+import { Head, router } from '@inertiajs/react';
+import { SalesPagination } from '@/components/sales-executive/pagination';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { formatDateTime } from '@/lib/format';
 
-type Dept = { id: number; name: string; code: string | null; status: string };
-
-export default function DepartmentAdminActivity({
-    department,
-    events,
-    hasJobMonitoring,
-}: {
-    department: Dept;
+type Props = {
+    department: { id: number; name: string };
     events: {
-        id: number;
-        action: string;
-        result: string;
-        created_at: string | null;
-        actor_label: string | null;
-    }[];
-    hasJobMonitoring: boolean;
-}) {
+        data: {
+            id: number;
+            actor: string | null;
+            action: string;
+            result: string;
+            createdAt: string | null;
+        }[];
+        current_page: number;
+        last_page: number;
+        total: number;
+    };
+};
+
+export default function DepartmentAdminActivity({ department, events }: Props) {
     return (
         <>
             <Head title="Activity" />
-            <div className="flex h-full flex-1 flex-col gap-6 rounded-xl p-4">
-                <Heading
-                    title="Department activity"
-                    description={`Only events for ${department.name}.`}
-                />
-                {!hasJobMonitoring && (
-                    <p className="text-sm text-muted-foreground">
-                        Background-job monitoring unavailable; showing
-                        audit_logs only.
+            <div className="flex flex-col gap-6">
+                <div>
+                    <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+                        Activity
+                    </h1>
+                    <p className="mt-1 text-sm text-slate-500">
+                        Who did what in {department.name}, newest first.
                     </p>
-                )}
-                <Card>
-                    <CardHeader>
-                        <CardTitle>Events</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-2 text-sm">
-                        {events.length === 0 ? (
-                            <p className="text-muted-foreground">
-                                No activity.
-                            </p>
+                </div>
+                <Card className="rounded-2xl border-slate-200 shadow-sm">
+                    <CardContent className="space-y-2 pt-6 text-sm">
+                        {events.data.length === 0 ? (
+                            <p className="text-slate-500">No activity yet.</p>
                         ) : (
-                            events.map((e) => (
+                            events.data.map((e) => (
                                 <div
                                     key={e.id}
-                                    className="flex items-center justify-between rounded-md border px-3 py-2"
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-100 px-3 py-2"
                                 >
-                                    <span className="font-medium">
+                                    <span className="font-medium text-slate-800">
                                         {e.action}
                                     </span>
-                                    <span className="flex items-center gap-2 text-muted-foreground">
+                                    <span className="flex items-center gap-2 text-slate-500">
+                                        {e.actor ?? 'system'}
                                         <Badge
                                             variant={
                                                 e.result === 'success'
-                                                    ? 'default'
+                                                    ? 'secondary'
                                                     : 'destructive'
                                             }
                                         >
                                             {e.result}
                                         </Badge>
-                                        {e.created_at
-                                            ? formatDateTime(e.created_at)
+                                        {e.createdAt
+                                            ? formatDateTime(e.createdAt)
                                             : ''}
                                     </span>
                                 </div>
@@ -72,6 +66,14 @@ export default function DepartmentAdminActivity({
                         )}
                     </CardContent>
                 </Card>
+                <SalesPagination
+                    page={events.current_page}
+                    lastPage={events.last_page}
+                    total={events.total}
+                    onPageChange={(page) =>
+                        router.get('/department-admin/activity', { page })
+                    }
+                />
             </div>
         </>
     );

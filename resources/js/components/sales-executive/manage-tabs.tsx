@@ -1,10 +1,13 @@
 import { Link, usePage } from '@inertiajs/react';
 import {
     Boxes,
+    ClipboardCheck,
     FileText,
     IdCard,
     LayoutTemplate,
+    Paperclip,
     Package,
+    Tags,
     Users,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -28,9 +31,34 @@ const tabs = [
         icon: LayoutTemplate,
     },
     {
+        title: 'Annexures',
+        href: '/sales-executive/annexures',
+        icon: Paperclip,
+    },
+    {
         title: 'Quotation profile',
         href: '/sales-executive/quotation-profile',
         icon: IdCard,
+    },
+];
+
+// Pages only a Department Admin has, placed after the tab they belong beside.
+const adminTabs = [
+    {
+        after: '/sales-executive/quotations',
+        tab: {
+            title: 'Approvals',
+            href: '/department-admin/quotations',
+            icon: ClipboardCheck,
+        },
+    },
+    {
+        after: '/sales-executive/products',
+        tab: {
+            title: 'Pricing',
+            href: '/department-admin/pricing',
+            icon: Tags,
+        },
     },
 ];
 
@@ -39,12 +67,24 @@ const tabs = [
  * the server still checks access on every page.
  */
 export function SalesManageTabs() {
-    const { url } = usePage();
+    const { url, props } = usePage();
     const path = url.split('?')[0].replace(/\/$/, '');
+    const isAdmin =
+        (props as { salesWorkspace?: string }).salesWorkspace ===
+            'department_admin' || path.startsWith('/department-admin');
+    const visibleTabs = isAdmin
+        ? tabs.flatMap((tab) => [
+              tab,
+              ...adminTabs
+                  .filter((extra) => extra.after === tab.href)
+                  .map((extra) => extra.tab),
+          ])
+        : tabs;
     // Sub-pages (a layout's editor) keep their tab lit.
     const isActive = (href: string) =>
         path === href ||
-        ((href === '/sales-executive/layouts' ||
+        ((href === '/department-admin/quotations' ||
+            href === '/sales-executive/layouts' ||
             href === '/sales-executive/items') &&
             path.startsWith(href + '/'));
 
@@ -53,7 +93,7 @@ export function SalesManageTabs() {
             aria-label="Manage Quotations sections"
             className="-mb-2 flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_0_#e2e8f0]"
         >
-            {tabs.map((tab) => {
+            {visibleTabs.map((tab) => {
                 const active = isActive(tab.href);
                 const Icon = tab.icon;
 

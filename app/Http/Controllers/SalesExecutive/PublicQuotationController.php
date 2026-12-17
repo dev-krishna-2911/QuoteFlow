@@ -66,7 +66,7 @@ class PublicQuotationController extends Controller
         return Inertia::render('public/quotation', [
             'quotation' => $this->publicPayload($quotation, $token),
             'company' => [
-                ...$this->companyProfile->get(),
+                ...$this->companyProfile->get($quotation->department),
                 'department' => $quotation->department?->name,
             ],
             'expires_at' => $link->expires_at?->toIso8601String(),
@@ -197,6 +197,7 @@ class PublicQuotationController extends Controller
             'payment_terms' => $quotation->payment_terms,
             'delivery_terms' => $quotation->delivery_terms,
             'warranty_terms' => $quotation->warranty_terms,
+            'annexure_urls' => array_map(fn (int $id): string => route('quotations.public.image', ['token' => $token, 'image' => $id]), $quotation->annexure ?? []),
             'hide_images' => $quotation->hide_images,
             'show_comparison' => $quotation->show_comparison,
             // Hand edits (E4) replace the generated page here too; read back as clean runs.
@@ -206,6 +207,9 @@ class PublicQuotationController extends Controller
                 'signature_url' => ($signature = $quotation->signatureImageId()) === null
                     ? null
                     : route('quotations.public.image', ['token' => $token, 'image' => $signature]),
+                'logo_url' => ($logo = $quotation->logoImageId()) === null
+                    ? null
+                    : route('quotations.public.image', ['token' => $token, 'image' => $logo]),
             ],
             'layout' => QuotationLayout::forBrowser(
                 $quotation->layoutDesign(),

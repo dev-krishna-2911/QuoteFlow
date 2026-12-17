@@ -16,6 +16,7 @@ use App\Actions\SalesExecutive\SalesExecutiveContext;
 use App\Actions\SalesExecutive\SalesExecutivePermissions;
 use App\Actions\SuperAdmin\RecordAuditLog;
 use App\Http\Controllers\Controller;
+use App\Models\Annexure;
 use App\Models\AuditLog;
 use App\Models\Customer;
 use App\Models\Department;
@@ -209,7 +210,7 @@ class QuotationController extends Controller
             ] : null,
             'from' => $this->previewFrom($user, $department),
             'department' => $this->departmentPayload($department),
-            'company' => $this->companyProfile(),
+            'company' => app(CompanyProfile::class)->get($department),
             'customers' => $this->customerOptions($department),
             'products' => $this->productOptions($department),
             'executives' => $this->executiveOptions($department),
@@ -464,7 +465,7 @@ class QuotationController extends Controller
                 : null,
             'basePath' => '/sales-executive/quotations',
             'department' => $this->departmentPayload($department),
-            'company' => $this->companyProfile(),
+            'company' => app(CompanyProfile::class)->get($department),
         ]);
     }
 
@@ -489,7 +490,7 @@ class QuotationController extends Controller
         return Inertia::render('sales-executive/quotations/edit', [
             'quotation' => $this->quotationPayload($quotation, false, false, $this->context->user($request)),
             'department' => $this->departmentPayload($department),
-            'company' => $this->companyProfile(),
+            'company' => app(CompanyProfile::class)->get($department),
             'requirement' => $this->requirementPayload($quotation, $department),
             'customers' => $this->customerOptions($department, $quotation->customer_id),
             'products' => $this->productOptions($department),
@@ -854,7 +855,7 @@ class QuotationController extends Controller
                 trim($validated['message']),
                 $validated['attachment'],
                 $link,
-                $this->companyProfile()['name'],
+                app(CompanyProfile::class)->get()['name'],
             );
         });
 
@@ -1132,6 +1133,7 @@ class QuotationController extends Controller
                 'payment_terms' => $quotation->payment_terms,
                 'delivery_terms' => $quotation->delivery_terms,
                 'warranty_terms' => $quotation->warranty_terms,
+                'annexure' => $quotation->annexure,
                 'hide_images' => $quotation->hide_images,
                 'show_comparison' => $quotation->show_comparison,
                 'layout_id' => $quotation->layout_id,
@@ -1192,7 +1194,7 @@ class QuotationController extends Controller
         return Inertia::render('print/quotation', [
             'quotation' => $this->quotationPayload($quotation, false, false),
             'department' => $this->departmentPayload($department),
-            'company' => $this->companyProfile(),
+            'company' => app(CompanyProfile::class)->get($department),
         ]);
     }
 
@@ -1347,7 +1349,7 @@ class QuotationController extends Controller
      * @return array{
      *     title:string, customer_id:int, assigned_to:int, currency:string,
      *     issue_date:string, valid_until:?string, notes:?string, terms:?string,
-     *     payment_terms:?string, delivery_terms:?string, warranty_terms:?string, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string
+     *     payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string
      * }
      */
     private function validatePayload(Request $request, Department $department): array
@@ -1389,6 +1391,8 @@ class QuotationController extends Controller
             'items.*.image_id' => ['nullable', 'integer'],
             'items.*.hide_image' => ['nullable', 'boolean'],
             'groups.*.image_id' => ['nullable', 'integer'],
+            'annexure' => ['sometimes', 'nullable', 'array', 'max:'.Quotation::MAX_ANNEXURE_PAGES],
+            'annexure.*' => ['integer'],
             'hide_images' => ['sometimes', 'boolean'],
             'show_comparison' => ['sometimes', 'boolean'],
             'signature_on' => ['sometimes', 'boolean'],
@@ -1426,6 +1430,8 @@ class QuotationController extends Controller
             'payment_terms' => isset($validated['payment_terms']) ? (string) $validated['payment_terms'] : null,
             'delivery_terms' => isset($validated['delivery_terms']) ? (string) $validated['delivery_terms'] : null,
             'warranty_terms' => isset($validated['warranty_terms']) ? (string) $validated['warranty_terms'] : null,
+            // Left as it is when a request does not send it.
+            ...($request->has('annexure') ? ['annexure' => Annexure::ownPages($validated['annexure'] ?? [], $department->id) ?: null] : []),
             'hide_images' => (bool) ($validated['hide_images'] ?? false),
             'show_comparison' => (bool) ($validated['show_comparison'] ?? false),
             'signature_on' => (bool) ($validated['signature_on'] ?? true),
@@ -1538,7 +1544,7 @@ class QuotationController extends Controller
      * Validates the form and recomputes every amount on the server.
      *
      * @return array{
-     *     0: array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string},
+     *     0: array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string},
      *     1: array<string, mixed>,
      *     2: User,
      *     3: array{lines: list<array<string, mixed>>, charges: list<array<string, mixed>>, subtotal: float, discount_total: float, additional_charges_total: float, additional_tax_total: float, tax_total: float, total: float},
@@ -1593,7 +1599,7 @@ class QuotationController extends Controller
      * The quotation columns the form controls: customer (with its snapshot),
      * assignee, dates, terms and the server-computed totals.
      *
-     * @param  array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string}  $data
+     * @param  array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string}  $data
      * @param  array<string, mixed>  $customer  customer_id and the customer_* snapshot
      * @param  array{subtotal: float, discount_total: float, additional_charges_total: float, additional_tax_total: float, tax_total: float, total: float}  $calculation
      * @return array<string, mixed>
@@ -1618,6 +1624,7 @@ class QuotationController extends Controller
             'payment_terms' => $data['payment_terms'],
             'delivery_terms' => $data['delivery_terms'],
             'warranty_terms' => $data['warranty_terms'],
+            ...(array_key_exists('annexure', $data) ? ['annexure' => $data['annexure']] : []),
             'hide_images' => $data['hide_images'],
             'show_comparison' => $data['show_comparison'],
             'signature_on' => $data['signature_on'],
@@ -1655,10 +1662,12 @@ class QuotationController extends Controller
         $draft = new Quotation(['profile_snapshot' => $this->profileSnapshot($user, $department), 'signature_on' => true]);
         $draft->setRelation('assignedExecutive', $user);
         $signature = $draft->signatureImageId();
+        $logo = $draft->logoImageId();
 
         return [
             ...$draft->fromDetails(app(CompanyProfile::class)->get()),
             ...$this->fromFallbacks($draft, $user, $department),
+            'logo_url' => $logo === null ? null : route('sales-executive.quotation-images.show', $logo),
             'signature_url' => null,
             'profile_signature_url' => $signature === null ? null : route('sales-executive.quotation-images.show', $signature),
         ];
@@ -1701,6 +1710,33 @@ class QuotationController extends Controller
      * @return array{profile_snapshot?: array<string, mixed>|null}
      */
     private function fromAttributes(Request $request, ?Quotation $existing, User $user, Department $department): array
+    {
+        $from = $this->fromTextAttributes($request, $existing, $user, $department);
+
+        // Sent only after "Change logo" on the live preview.
+        if (! $request->has('logo_image_id')) {
+            return $from;
+        }
+
+        $request->validate([
+            'logo_image_id' => [
+                'nullable', 'integer',
+                Rule::exists('quotation_images', 'id')
+                    ->where('department_id', $department->id)
+                    ->where('uploaded_by', $user->id),
+            ],
+        ], ['logo_image_id.exists' => 'Upload the logo again.']);
+
+        $snapshot = $from['profile_snapshot'] ?? $existing->profile_snapshot ?? $this->profileSnapshot($user, $department);
+        $id = $request->input('logo_image_id');
+
+        return ['profile_snapshot' => [...($snapshot ?? []), 'logo_image_id' => $id === null ? null : (int) $id]];
+    }
+
+    /**
+     * @return array{profile_snapshot?: array<string, mixed>|null}
+     */
+    private function fromTextAttributes(Request $request, ?Quotation $existing, User $user, Department $department): array
     {
         if ($request->boolean('from_reset')) {
             return ['profile_snapshot' => $this->profileSnapshot($user, $department)];
@@ -2233,20 +2269,6 @@ class QuotationController extends Controller
         );
     }
 
-    /**
-     * @return array{name:string, email:?string, phone:?string, address:?string, logo_url:?string}
-     */
-    private function companyProfile(): array
-    {
-        return [
-            'name' => PlatformSetting::get('company_name', (string) config('app.name', 'QuoteFlow')) ?: 'QuoteFlow',
-            'email' => PlatformSetting::get('company_email', ''),
-            'phone' => PlatformSetting::get('contact_number', ''),
-            'address' => PlatformSetting::get('company_address', ''),
-            'logo_url' => PlatformSetting::get('company_logo') ? asset('storage/'.PlatformSetting::get('company_logo')) : null,
-        ];
-    }
-
     private function transition(Request $request, Quotation $quotation, string $action, string $message, callable $callback): RedirectResponse
     {
         $this->context->authorize($request, SalesExecutivePermissions::QUOTATIONS_UPDATE);
@@ -2354,7 +2376,7 @@ class QuotationController extends Controller
             'approval' => null,
             'basePath' => '/department-admin/quotations',
             'department' => $this->departmentPayload($department),
-            'company' => $this->companyProfile(),
+            'company' => app(CompanyProfile::class)->get($department),
         ]);
     }
 
@@ -2556,6 +2578,8 @@ class QuotationController extends Controller
             'payment_terms' => $quotation->payment_terms,
             'delivery_terms' => $quotation->delivery_terms,
             'warranty_terms' => $quotation->warranty_terms,
+            'annexure' => $quotation->annexure ?? [],
+            'annexure_urls' => array_map($imageUrl, $quotation->annexure ?? []),
             'hide_images' => $quotation->hide_images,
             'show_comparison' => $quotation->show_comparison,
             'signature_on' => $quotation->signature_on,
@@ -2571,6 +2595,7 @@ class QuotationController extends Controller
                 ...$quotation->fromDetails(app(CompanyProfile::class)->get()),
                 ...$this->fromFallbacks($quotation, $viewer, $quotation->department),
                 'signature_url' => ($signature = $quotation->signatureImageId()) === null ? null : $imageUrl($signature),
+                'logo_url' => ($logo = $quotation->logoImageId()) === null ? null : $imageUrl($logo),
                 // For the form's "Print signature" switch, whatever its state.
                 'profile_signature_url' => is_int($quotation->profile_snapshot['signature_image_id'] ?? null)
                     ? route('sales-executive.quotation-images.show', $quotation->profile_snapshot['signature_image_id'])

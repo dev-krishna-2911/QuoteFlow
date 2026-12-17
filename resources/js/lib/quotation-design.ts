@@ -21,7 +21,10 @@ export type DesignMargins = {
 };
 
 /** Reads the file into at most six A4 page canvases. */
-export async function readDesignFile(file: File): Promise<HTMLCanvasElement[]> {
+export async function readDesignFile(
+    file: File,
+    maxPages: number = MAX_DESIGN_PAGES,
+): Promise<HTMLCanvasElement[]> {
     if (file.size > MAX_DESIGN_BYTES) {
         throw new Error('The design file can be at most 15 MB.');
     }
@@ -29,7 +32,7 @@ export async function readDesignFile(file: File): Promise<HTMLCanvasElement[]> {
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 
     if (isPdf) {
-        return readPdf(file);
+        return readPdf(file, maxPages);
     }
 
     if (!file.type.startsWith('image/')) {
@@ -51,7 +54,10 @@ export async function readDesignFile(file: File): Promise<HTMLCanvasElement[]> {
     return [page];
 }
 
-async function readPdf(file: File): Promise<HTMLCanvasElement[]> {
+async function readPdf(
+    file: File,
+    maxPages: number,
+): Promise<HTMLCanvasElement[]> {
     // Loaded only when a PDF is chosen, so other pages stay small.
     const pdfjs = await import('pdfjs-dist');
     const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
@@ -74,7 +80,7 @@ async function readPdf(file: File): Promise<HTMLCanvasElement[]> {
     }
 
     const pages: HTMLCanvasElement[] = [];
-    const count = Math.min(pdf.numPages, MAX_DESIGN_PAGES);
+    const count = Math.min(pdf.numPages, maxPages);
 
     for (let number = 1; number <= count; number++) {
         const pdfPage = await pdf.getPage(number);

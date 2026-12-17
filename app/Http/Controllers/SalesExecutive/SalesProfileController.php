@@ -85,6 +85,31 @@ class SalesProfileController extends Controller
     }
 
     /**
+     * "Change logo" on the live preview: the logo of the salesman's new
+     * quotations until changed again. Null goes back to the company logo.
+     */
+    public function saveLogo(Request $request): JsonResponse
+    {
+        $this->context->authorize($request, SalesExecutivePermissions::QUOTATIONS_CREATE, Feature::MANUAL_QUOTATION_CREATION);
+        $profile = $this->profile($request);
+
+        $validated = $request->validate([
+            'logo_image_id' => [
+                'present', 'nullable', 'integer',
+                Rule::exists('quotation_images', 'id')
+                    ->where('department_id', $profile->department_id)
+                    ->where('uploaded_by', $profile->user_id),
+            ],
+        ], ['logo_image_id.exists' => 'Upload the logo again.']);
+
+        $id = $validated['logo_image_id'] === null ? null : (int) $validated['logo_image_id'];
+        $profile->fill(['logo_image_id' => $id])->save();
+        $this->audit($request, $profile, 'sales_executive.quotation_logo_saved', ['logo_image_id' => $id]);
+
+        return response()->json(['logo_image_id' => $id]);
+    }
+
+    /**
      * "Save as my default" on the Create page (P3.11): only the default terms.
      */
     public function saveTerms(Request $request): JsonResponse

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\SalesExecutive\AnnexureController;
 use App\Http\Controllers\SalesExecutive\CustomerController;
 use App\Http\Controllers\SalesExecutive\DashboardController;
 use App\Http\Controllers\SalesExecutive\FollowUpController;
@@ -9,6 +10,7 @@ use App\Http\Controllers\SalesExecutive\ItemImportController;
 use App\Http\Controllers\SalesExecutive\ItemSettingsController;
 use App\Http\Controllers\SalesExecutive\LeadController;
 use App\Http\Controllers\SalesExecutive\ManageQuotationsController;
+use App\Http\Controllers\SalesExecutive\MessageController;
 use App\Http\Controllers\SalesExecutive\ProductController;
 use App\Http\Controllers\SalesExecutive\ProfileController;
 use App\Http\Controllers\SalesExecutive\PublicQuotationController;
@@ -126,6 +128,9 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
             Route::put('quotation-profile/terms', [SalesProfileController::class, 'saveTerms'])
                 ->middleware('throttle:30,1')
                 ->name('quotation-profile.terms');
+            Route::put('quotation-profile/logo', [SalesProfileController::class, 'saveLogo'])
+                ->middleware('throttle:30,1')
+                ->name('quotation-profile.logo');
         });
 
         Route::get('layouts', [QuotationLayoutController::class, 'index'])->name('layouts.index');
@@ -138,6 +143,14 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
             Route::post('layouts/{layout}/duplicate', [QuotationLayoutController::class, 'duplicate'])->name('layouts.duplicate');
             Route::post('layouts/{layout}/restore', [QuotationLayoutController::class, 'restore'])->name('layouts.restore');
             Route::delete('layouts/{layout}', [QuotationLayoutController::class, 'destroy'])->name('layouts.destroy');
+        });
+
+        // Annexure library (Manage Quotations → Annexures), shared by the department.
+        Route::get('annexures', [AnnexureController::class, 'index'])->name('annexures.index');
+        Route::get('annexures/list', [AnnexureController::class, 'list'])->name('annexures.list');
+        Route::middleware('feature_enabled:MANUAL_QUOTATION_CREATION')->group(function (): void {
+            Route::post('annexures', [AnnexureController::class, 'store'])->name('annexures.store');
+            Route::delete('annexures/{annexure}', [AnnexureController::class, 'destroy'])->name('annexures.destroy');
         });
 
         // Items library (Manage Quotations → Items, P7). Static segments first.
@@ -216,6 +229,10 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
         });
 
         // Follow-ups.
+        // Messages with the department admins.
+        Route::get('messages', [MessageController::class, 'index'])->name('messages.index');
+        Route::post('messages', [MessageController::class, 'store'])->middleware('throttle:30,1')->name('messages.store');
+
         Route::get('follow-ups', [FollowUpController::class, 'index'])->name('follow-ups.index');
         Route::post('follow-ups', [FollowUpController::class, 'store'])->name('follow-ups.store');
         Route::post('follow-ups/{followUp}/complete', [FollowUpController::class, 'complete'])->name('follow-ups.complete');

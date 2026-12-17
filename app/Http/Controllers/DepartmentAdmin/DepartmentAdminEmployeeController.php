@@ -5,8 +5,10 @@ namespace App\Http\Controllers\DepartmentAdmin;
 use App\Actions\SuperAdmin\FeatureEntitlementService;
 use App\Actions\SuperAdmin\RecordAuditLog;
 use App\Http\Controllers\Controller;
+use App\Http\Controllers\SalesExecutive\CustomerController;
 use App\Models\Department;
 use App\Models\DepartmentMembership;
+use App\Models\EmployeeFeaturePermission;
 use App\Models\Role;
 use App\Models\User;
 use App\Support\Feature;
@@ -97,6 +99,8 @@ class DepartmentAdminEmployeeController extends Controller
         $department = $this->assignedDepartment($request);
         $this->ensureEmployeeInDepartment($employee, $department);
 
+        $this->ensureAccountIsLocal($employee, $department);
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($employee->id)],
@@ -124,6 +128,8 @@ class DepartmentAdminEmployeeController extends Controller
         $department = $this->assignedDepartment($request);
         $this->ensureEmployeeInDepartment($employee, $department);
 
+        $this->ensureAccountIsLocal($employee, $department);
+
         $employee->forceFill(['status' => User::STATUS_ACTIVE])->save();
         // membership + role + history preserved; nothing else touched.
 
@@ -136,6 +142,8 @@ class DepartmentAdminEmployeeController extends Controller
     {
         $department = $this->assignedDepartment($request);
         $this->ensureEmployeeInDepartment($employee, $department);
+
+        $this->ensureAccountIsLocal($employee, $department);
 
         if ($employee->isLastActiveSuperAdmin()) {
             throw ValidationException::withMessages(['employee' => 'Cannot deactivate the last active Super Admin.']);
@@ -183,6 +191,85 @@ class DepartmentAdminEmployeeController extends Controller
     }
 
     /** CSV import preview (no commit). Department fixed server-side. */
+    /** The features an admin may take away from, or give back to, one employee. */
+    private const EMPLOYEE_FEATURES = [
+        Feature::MANUAL_QUOTATION_CREATION,
+        Feature::QUOTATION_EMAIL,
+        Feature::SECURE_QUOTATION_LINKS,
+        Feature::CSV_IMPORT,
+        Feature::CSV_EXPORT,
+        Feature::ERP_API_INTEGRATION,
+    ];
+
+    public function permissions(Request $request, User $employee, FeatureEntitlementService $features): JsonResponse
+    {
+        $department = $this->assignedDepartment($request);
+        $this->ensurePermissionTarget($employee, $department);
+
+        return response()->json(['permissions' => array_map(function (string $key) use ($employee, $department, $features): array {
+            $allowed = $features->employeeOverride($employee->id, $key, $department->id) ?? true;
+
+            return [
+                'key' => $key,
+                'label' => Feature::MVP_LABELS[$key],
+                'description' => Feature::MVP_DESCRIPTIONS[$key],
+                'allowed' => $allowed,
+                'departmentEnabled' => $features->enabled($department, $key),
+                'lockedBySuperAdmin' => ! $allowed && $this->blockedBySuperAdmin($employee, $department, $key),
+            ];
+        }, self::EMPLOYEE_FEATURES)]);
+    }
+
+    public function updatePermission(Request $request, User $employee, FeatureEntitlementService $features, RecordAuditLog $recordAuditLog): JsonResponse
+    {
+        $department = $this->assignedDepartment($request);
+        $this->ensurePermissionTarget($employee, $department);
+
+        $validated = $request->validate([
+            'feature' => ['required', 'string', Rule::in(self::EMPLOYEE_FEATURES)],
+            'allowed' => ['required', 'boolean'],
+        ]);
+        $key = (string) $validated['feature'];
+        $allowed = (bool) $validated['allowed'];
+
+        // Refused both ways: rewriting the row would erase who set the block.
+        abort_if($this->blockedBySuperAdmin($employee, $department, $key), 403, 'Super Admin turned this off. Only Super Admin can change it.');
+
+        DB::transaction(function () use ($request, $employee, $department, $features, $recordAuditLog, $key, $allowed): void {
+            $saved = $features->setEmployeeEnabled($employee, $key, $allowed, $request->user(), $department);
+            $recordAuditLog->fromRequest(
+                $request,
+                $allowed ? 'feature.employee_enabled' : 'feature.employee_disabled',
+                EmployeeFeaturePermission::class,
+                $saved->id,
+                $department->id,
+                'success',
+                ['scope' => 'employee', 'feature_key' => $key, 'enabled' => $allowed, 'employee_id' => $employee->id, 'employee_name' => $employee->name],
+            );
+        });
+
+        return response()->json(['feature' => $key, 'allowed' => $allowed]);
+    }
+
+    /** Sales employees of this department only: never an admin, never yourself. */
+    private function ensurePermissionTarget(User $employee, Department $department): void
+    {
+        $this->ensureEmployeeInDepartment($employee, $department);
+        abort_if($employee->isDepartmentAdmin($department) || $employee->isSuperAdmin(), 403, 'Permissions can only be changed for employees.');
+    }
+
+    private function blockedBySuperAdmin(User $employee, Department $department, string $feature): bool
+    {
+        $row = EmployeeFeaturePermission::query()
+            ->where('user_id', $employee->id)
+            ->where('feature_key', $feature)
+            ->where(fn ($query) => $query->where('department_id', $department->id)->orWhereNull('department_id'))
+            ->where('enabled', false)
+            ->get();
+
+        return $row->contains(fn (EmployeeFeaturePermission $permission): bool => User::query()->find($permission->changed_by)?->isSuperAdmin() ?? false);
+    }
+
     public function importPreview(Request $request): JsonResponse
     {
         $department = $this->assignedDepartment($request);
@@ -264,7 +351,7 @@ class DepartmentAdminEmployeeController extends Controller
             }
             fputcsv($out, ['name', 'email', 'role', 'status']);
             foreach ($employees as $m) {
-                fputcsv($out, [$m->user?->name, $m->user?->email, $m->role?->slug, $m->user?->status]);
+                fputcsv($out, array_map(CustomerController::csvCell(...), [$m->user?->name, $m->user?->email, $m->role?->slug, $m->user?->status]));
             }
             fclose($out);
         }, 'employees-'.$department->id.'.csv', ['Content-Type' => 'text/csv']);
@@ -307,6 +394,19 @@ class DepartmentAdminEmployeeController extends Controller
             ->exists();
 
         abort_if($isDeptAdmin, 403, 'Cannot manage a Department Admin.');
+    }
+
+    /**
+     * A login that also belongs to another department is shared: changing it
+     * here would change it there, so only Super Admin may.
+     */
+    private function ensureAccountIsLocal(User $employee, Department $department): void
+    {
+        $shared = DepartmentMembership::where('user_id', $employee->id)
+            ->where('department_id', '!=', $department->id)
+            ->exists();
+
+        abort_if($shared, 403, 'This account also belongs to another department. Ask Super Admin to change it.');
     }
 
     /** @return array<string, mixed> */

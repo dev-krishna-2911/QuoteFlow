@@ -14,6 +14,7 @@ import {
     MoreHorizontal,
     History,
     Check,
+    Info,
     ImagePlus,
     FileSpreadsheet,
     Layers,
@@ -77,6 +78,10 @@ import type {
     MessageFill,
     RequirementLead,
 } from '@/components/sales-executive/requirement-panel';
+import {
+    AnnexureSection,
+    annexureUrl,
+} from '@/components/sales-executive/annexure-section';
 import { QuotationChecks } from '@/components/sales-executive/quotation-checks';
 import {
     FromDetailsDialog,
@@ -235,6 +240,8 @@ export type QuotationFormValues = {
     payment_terms: string;
     delivery_terms: string;
     warranty_terms: string;
+    /** Uploaded page pictures printed after the quotation. */
+    annexure?: number[];
     items: QuotationFormItem[];
     additional_charges: QuotationFormCharge[];
     groups?: QuotationFormGroup[];
@@ -248,6 +255,8 @@ export type QuotationFormValues = {
     from_details?: FromFields | null;
     /** "Use my profile again": copy the quotation profile back. */
     from_reset?: boolean;
+    /** Set by "Change logo" on the preview; null is the company logo. */
+    logo_image_id?: number | null;
     /** Chosen layout; '' is the built-in Standard design. */
     layout_id?: number | '';
     /** Take the layout's latest version instead of the saved snapshot. */
@@ -597,6 +606,56 @@ export function QuotationForm({
         };
     }, [from, form.data.from_details, form.data.from_reset]);
 
+    // "Change logo" on the preview: saved as the salesman's logo, and put on
+    // this quotation through the form.
+    const [logoBusy, setLogoBusy] = useState(false);
+    const logoUrl =
+        form.data.logo_image_id === undefined
+            ? (from?.logo_url ?? null)
+            : form.data.logo_image_id === null
+              ? null
+              : annexureUrl(form.data.logo_image_id);
+    const saveLogo = async (file: File | null) => {
+        setLogoBusy(true);
+
+        try {
+            const id = file ? (await uploadQuotationPicture(file)).id : null;
+            const response = await fetch(
+                '/sales-executive/quotation-profile/logo',
+                {
+                    method: 'PUT',
+                    credentials: 'same-origin',
+                    headers: {
+                        Accept: 'application/json',
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-XSRF-TOKEN': xsrfToken(),
+                    },
+                    body: JSON.stringify({ logo_image_id: id }),
+                },
+            );
+
+            if (!response.ok) {
+                throw new Error('The logo could not be saved.');
+            }
+
+            form.setData((data) => ({ ...data, logo_image_id: id }));
+            toast.success(
+                id === null
+                    ? 'Your new quotations use the company logo.'
+                    : 'Logo saved for your new quotations.',
+            );
+        } catch (error) {
+            toast.error(
+                error instanceof Error
+                    ? error.message
+                    : 'The logo could not be saved.',
+            );
+        } finally {
+            setLogoBusy(false);
+        }
+    };
+
     const layoutOption = (layouts?.options ?? []).find(
         (option) => option.id === form.data.layout_id,
     );
@@ -673,6 +732,85 @@ export function QuotationForm({
     );
     const [termsDialog, setTermsDialog] = useState(false);
     const [savingTerms, setSavingTerms] = useState(false);
+    const defaultTermsBody = () => {
+        const days = daysBetween(form.data.issue_date, form.data.valid_until);
+
+        return {
+            default_payment_terms: form.data.payment_terms,
+            default_delivery_terms: form.data.delivery_terms,
+            default_warranty_terms: form.data.warranty_terms,
+            default_validity_days:
+                days !== null && days >= 1 && days <= MAX_VALIDITY_DAYS
+                    ? days
+                    : null,
+        };
+    };
+
+    // On a new quotation the terms typed here become the default by themselves.
+    // Only typing does this: opening or editing an old quotation never does.
+    const autoSavesTerms = canSaveDefaultTerms && quotationId === undefined;
+    const termsTouchedRef = useRef(false);
+    const pendingTermsRef = useRef<string | null>(null);
+    const [termsState, setTermsState] = useState<
+        'idle' | 'saving' | 'saved' | 'failed'
+    >('idle');
+    const sendPendingTerms = async () => {
+        const body = pendingTermsRef.current;
+
+        if (body === null) {
+            return;
+        }
+
+        pendingTermsRef.current = null;
+        const response = await fetch(
+            '/sales-executive/quotation-profile/terms',
+            {
+                method: 'PUT',
+                credentials: 'same-origin',
+                // Still sent when the page is left at once.
+                keepalive: true,
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-XSRF-TOKEN': xsrfToken(),
+                },
+                body,
+            },
+        ).catch(() => null);
+
+        setTermsState(response?.ok ? 'saved' : 'failed');
+    };
+
+    useEffect(() => {
+        if (!autoSavesTerms || !termsTouchedRef.current) {
+            return;
+        }
+
+        pendingTermsRef.current = JSON.stringify(defaultTermsBody());
+        setTermsState('saving');
+        const timer = window.setTimeout(() => void sendPendingTerms(), 1500);
+
+        return () => window.clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
+        form.data.payment_terms,
+        form.data.delivery_terms,
+        form.data.warranty_terms,
+        form.data.valid_until,
+    ]);
+
+    useEffect(() => {
+        const flush = () => void sendPendingTerms();
+        window.addEventListener('pagehide', flush);
+
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
     const saveDefaultTerms = async () => {
         setSavingTerms(true);
 
@@ -688,23 +826,7 @@ export function QuotationForm({
                         'X-Requested-With': 'XMLHttpRequest',
                         'X-XSRF-TOKEN': xsrfToken(),
                     },
-                    body: JSON.stringify({
-                        default_payment_terms: form.data.payment_terms,
-                        default_delivery_terms: form.data.delivery_terms,
-                        default_warranty_terms: form.data.warranty_terms,
-                        default_validity_days: (() => {
-                            const days = daysBetween(
-                                form.data.issue_date,
-                                form.data.valid_until,
-                            );
-
-                            return days !== null &&
-                                days >= 1 &&
-                                days <= MAX_VALIDITY_DAYS
-                                ? days
-                                : null;
-                        })(),
-                    }),
+                    body: JSON.stringify(defaultTermsBody()),
                 },
             );
             const body = (await response.json().catch(() => ({}))) as {
@@ -2719,9 +2841,11 @@ export function QuotationForm({
             },
             items: ordered,
             hide_images: form.data.hide_images ?? false,
+            annexure_urls: (form.data.annexure ?? []).map(annexureUrl),
             from: shownFrom
                 ? {
                       ...shownFrom,
+                      logo_url: logoUrl,
                       signature_url:
                           (form.data.signature_on ?? true) &&
                           sectionShown(activeLayout, 'signature')
@@ -2773,6 +2897,7 @@ export function QuotationForm({
         totals,
         activeLayout,
         shownFrom,
+        logoUrl,
     ]);
 
     const errors = form.errors as Record<string, string | undefined>;
@@ -3052,14 +3177,41 @@ export function QuotationForm({
                     }
                 }}
                 onJump={(id) =>
-                    document
-                        .getElementById(id)
-                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    document.getElementById(id)?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'center',
+                    })
                 }
                 onSaveDraft={() => submit({})}
                 onGenerateLink={() => submit({ generateLink: true })}
                 onDownloadPdf={() => void downloadPdf()}
                 onSubmit={() => submit({ submit: true })}
+                steps={[
+                    {
+                        label: 'Customer',
+                        target: 'quotation-customer',
+                        done: !checks.some(
+                            (check) =>
+                                check.level === 'block' &&
+                                check.target === 'quotation-customer',
+                        ),
+                    },
+                    {
+                        label: 'Items',
+                        target: 'quotation-lines',
+                        done: !checks.some(
+                            (check) =>
+                                check.level === 'block' &&
+                                (check.target === 'quotation-lines' ||
+                                    typeof check.target === 'object'),
+                        ),
+                    },
+                    {
+                        label: 'Terms',
+                        target: 'quotation-dates',
+                        done: null,
+                    },
+                ]}
             />
             {layouts && (
                 <Dialog open={layoutDialog} onOpenChange={setLayoutDialog}>
@@ -4552,9 +4704,26 @@ export function QuotationForm({
                                     Terms
                                 </h2>
                                 <p className="text-sm text-slate-500">
-                                    Your default terms. Change them for this
-                                    quotation if needed.
+                                    {autoSavesTerms
+                                        ? 'Write them once: they are saved and used on your next quotations until you change them.'
+                                        : 'Your default terms. Change them for this quotation if needed.'}
                                 </p>
+                                {autoSavesTerms && termsState !== 'idle' && (
+                                    <p
+                                        role="status"
+                                        className={`mt-1 text-xs font-medium ${
+                                            termsState === 'failed'
+                                                ? 'text-red-600'
+                                                : 'text-green-700'
+                                        }`}
+                                    >
+                                        {termsState === 'saving'
+                                            ? 'Saving your terms…'
+                                            : termsState === 'saved'
+                                              ? 'Saved as your default terms.'
+                                              : 'Your default terms were not saved.'}
+                                    </p>
+                                )}
                             </div>
                             <div className="flex flex-wrap gap-2">
                                 <Button
@@ -4570,17 +4739,19 @@ export function QuotationForm({
                                     <PenLine className="size-4" />
                                     {termsEditing ? 'Done' : 'Change'}
                                 </Button>
-                                {termsEditing && canSaveDefaultTerms && (
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        className="border-slate-300"
-                                        onClick={() => setTermsDialog(true)}
-                                    >
-                                        Save as my default
-                                    </Button>
-                                )}
+                                {termsEditing &&
+                                    canSaveDefaultTerms &&
+                                    !autoSavesTerms && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            className="border-slate-300"
+                                            onClick={() => setTermsDialog(true)}
+                                        >
+                                            Save as my default
+                                        </Button>
+                                    )}
                             </div>
                         </div>
                         <Dialog
@@ -4676,12 +4847,13 @@ export function QuotationForm({
                                             id="valid_until"
                                             type="date"
                                             value={form.data.valid_until}
-                                            onChange={(event) =>
+                                            onChange={(event) => {
+                                                termsTouchedRef.current = true;
                                                 form.setData(
                                                     'valid_until',
                                                     event.target.value,
-                                                )
-                                            }
+                                                );
+                                            }}
                                             className="mt-1 h-11 border-slate-300"
                                             aria-invalid={Boolean(
                                                 errors.valid_until,
@@ -4696,9 +4868,10 @@ export function QuotationForm({
                                     <ValidityField
                                         issueDate={form.data.issue_date}
                                         validUntil={form.data.valid_until}
-                                        onChange={(value) =>
-                                            form.setData('valid_until', value)
-                                        }
+                                        onChange={(value) => {
+                                            termsTouchedRef.current = true;
+                                            form.setData('valid_until', value);
+                                        }}
                                     />
                                 </div>
                                 <div className="mt-4 grid gap-4">
@@ -4706,9 +4879,13 @@ export function QuotationForm({
                                         id="payment_terms"
                                         label="Payment terms"
                                         value={form.data.payment_terms}
-                                        onChange={(value) =>
-                                            form.setData('payment_terms', value)
-                                        }
+                                        onChange={(value) => {
+                                            termsTouchedRef.current = true;
+                                            form.setData(
+                                                'payment_terms',
+                                                value,
+                                            );
+                                        }}
                                         error={errors.payment_terms}
                                         presets={PAYMENT_PRESETS}
                                         placeholder="e.g. 50% advance, balance before dispatch"
@@ -4717,12 +4894,13 @@ export function QuotationForm({
                                         id="delivery_terms"
                                         label="Delivery terms"
                                         value={form.data.delivery_terms}
-                                        onChange={(value) =>
+                                        onChange={(value) => {
+                                            termsTouchedRef.current = true;
                                             form.setData(
                                                 'delivery_terms',
                                                 value,
-                                            )
-                                        }
+                                            );
+                                        }}
                                         error={errors.delivery_terms}
                                         presets={DELIVERY_PRESETS}
                                         placeholder="e.g. 4-6 weeks from purchase order"
@@ -4731,12 +4909,13 @@ export function QuotationForm({
                                         id="warranty_terms"
                                         label="Warranty terms"
                                         value={form.data.warranty_terms}
-                                        onChange={(value) =>
+                                        onChange={(value) => {
+                                            termsTouchedRef.current = true;
                                             form.setData(
                                                 'warranty_terms',
                                                 value,
-                                            )
-                                        }
+                                            );
+                                        }}
                                         error={errors.warranty_terms}
                                         presets={WARRANTY_PRESETS}
                                         placeholder="e.g. 12 months against manufacturing defects"
@@ -4950,18 +5129,31 @@ export function QuotationForm({
                         </section>
                     )}
 
+                    <AnnexureSection
+                        pages={form.data.annexure ?? []}
+                        onChange={(pages) => form.setData('annexure', pages)}
+                        error={errors.annexure}
+                    />
+
                     <QuotationChecks checks={checks} onJump={jumpTo} />
                 </div>
 
                 {/* The preview follows the page on wide screens, so the
                     lines being added or removed stay in view. */}
-                <aside className="space-y-4 xl:sticky xl:top-20 xl:max-h-[calc(100vh-6rem)] xl:overflow-y-auto xl:overscroll-contain xl:pr-1 xl:pb-2">
+                <aside className="space-y-4 xl:sticky xl:top-32 xl:max-h-[calc(100vh-9rem)] xl:overflow-y-auto xl:overscroll-contain xl:pr-1 xl:pb-2">
                     {company && (
                         <QuotationPreviewCard
                             quotation={previewData}
                             company={company}
                             onHandEdit={() => void editOnPage()}
                             handEditBusy={handBusy}
+                            onLogoChange={
+                                from ? (file) => void saveLogo(file) : undefined
+                            }
+                            onLogoReset={
+                                logoUrl ? () => void saveLogo(null) : undefined
+                            }
+                            logoBusy={logoBusy}
                         />
                     )}
                     <RequirementPanel
@@ -5962,14 +6154,11 @@ function CustomerSearchFields({
                 />
             </div>
 
-            <p
-                className={`text-xs ${
-                    integrationEnabled ? 'text-emerald-600' : 'text-amber-600'
-                }`}
-            >
+            <p className="flex items-start gap-1.5 text-xs text-slate-500">
+                <Info className="mt-0.5 size-3.5 shrink-0" />
                 {integrationEnabled
-                    ? 'ERP/API integration is enabled for this department. Integration actions are available from the Integrations page.'
-                    : 'ERP/API integration is disabled for this department. Customer and product search continues to use internal department records; ask your Department Admin or Super Admin to enable integrations when needed.'}
+                    ? 'ERP/API integration is on. Its actions are on the Integrations page.'
+                    : 'Search uses your department’s own records. ERP/API integration is off; your Department Admin or Super Admin can turn it on.'}
             </p>
 
             {loading && (
@@ -6774,6 +6963,7 @@ function QuotationStatusStrip({
     onGenerateLink,
     onDownloadPdf,
     onSubmit,
+    steps,
 }: {
     saved: boolean;
     number?: string;
@@ -6792,10 +6982,17 @@ function QuotationStatusStrip({
     onGenerateLink: () => void;
     onDownloadPdf: () => void;
     onSubmit: () => void;
+    /** The three steps of the form; done is null where nothing is required. */
+    steps: { label: string; target: string; done: boolean | null }[];
 }) {
+    // Only the Sales Executive layout has a header that stays on screen.
+    const { salesWorkspace } = usePage().props as { salesWorkspace?: string };
+
+    // The details scroll away with the page; only the slim bar below them
+    // stays on screen, so the form and preview get the height.
     return (
-        <div className="rounded-2xl border border-slate-200 bg-white text-sm shadow-sm">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-slate-600">
+        <>
+            <div className="mb-0 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-t-2xl border border-b-0 border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
                 <span className="font-semibold text-slate-900">
                     {saved ? (number ?? 'Draft') : 'Not saved yet'}
                 </span>
@@ -6833,22 +7030,19 @@ function QuotationStatusStrip({
                         {validUntil ? formatDate(validUntil) : '—'}
                     </span>
                 </button>
-                {blocking > 0 && (
-                    <button
-                        type="button"
-                        className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
-                        onClick={() => onJump('quotation-checks')}
-                    >
-                        Fix before submitting ({blocking})
-                    </button>
-                )}
                 {!saved && (
                     <span className="text-xs text-slate-500">
                         Not saved yet: needs a customer and one complete item.
                     </span>
                 )}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2.5">
+            <div
+                className={`z-10 flex flex-wrap items-center justify-between gap-2 rounded-b-2xl border border-slate-200 bg-white px-4 py-2 text-sm shadow-sm lg:sticky ${
+                    salesWorkspace === 'department_admin'
+                        ? 'lg:top-2'
+                        : 'lg:top-16'
+                }`}
+            >
                 <Button
                     asChild
                     variant="ghost"
@@ -6860,7 +7054,47 @@ function QuotationStatusStrip({
                         Back to dashboard
                     </Link>
                 </Button>
+                <nav aria-label="Quotation steps">
+                    <ol className="flex flex-wrap items-center gap-1">
+                        {steps.map((step, index) => (
+                            <li key={step.target}>
+                                <button
+                                    type="button"
+                                    onClick={() => onJump(step.target)}
+                                    className="flex items-center gap-2 rounded-full px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 focus-visible:ring-[3px] focus-visible:ring-blue-500/30 focus-visible:outline-none"
+                                >
+                                    <span
+                                        className={`flex size-5 items-center justify-center rounded-full text-xs font-semibold ${
+                                            step.done
+                                                ? 'bg-green-600 text-white'
+                                                : 'bg-blue-50 text-blue-700'
+                                        }`}
+                                    >
+                                        {step.done ? (
+                                            <Check className="size-3" />
+                                        ) : (
+                                            index + 1
+                                        )}
+                                    </span>
+                                    {step.label}
+                                    {step.done && (
+                                        <span className="sr-only">(done)</span>
+                                    )}
+                                </button>
+                            </li>
+                        ))}
+                    </ol>
+                </nav>
                 <div className="flex flex-wrap items-center gap-2">
+                    {blocking > 0 && (
+                        <button
+                            type="button"
+                            className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                            onClick={() => onJump('quotation-checks')}
+                        >
+                            Fix before submitting ({blocking})
+                        </button>
+                    )}
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                             <Button
@@ -6918,7 +7152,7 @@ function QuotationStatusStrip({
                     </Button>
                 </div>
             </div>
-        </div>
+        </>
     );
 }
 

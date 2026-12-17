@@ -273,7 +273,7 @@ class QuotationLayoutController extends Controller
             'layout' => $layout === null ? null : $this->layoutPayload($layout),
             'starter' => QuotationLayout::builtIn(),
             'labels' => $this->labels(),
-            'company' => app(CompanyProfile::class)->get(),
+            'company' => app(CompanyProfile::class)->get($this->context->department($request)),
             'department' => $this->context->department($request)->only(['id', 'name', 'code']),
         ]);
     }

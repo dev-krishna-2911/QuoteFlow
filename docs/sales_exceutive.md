@@ -1,8 +1,34 @@
 # Sales Executive Module
 
 **What this file is:** the reference for the Sales Executive module as it is built today, page by page.
-**Verified against code:** 2026-12-09, branch `sales-executive-module`, commit `abb03a7`. The module's code has not changed since that commit.
-**Planned work** (Manage Quotation v3, Leads, layouts, email approval) is **not built**. It is summarised in [section 11](#11-roadmap-manage-quotation-v3-plan-not-built).
+**Last updated:** 2026-12-15. Sections 1 to 9 were written on 2026-12-09 and not re-checked page by page; where they disagree with [What changed since 2026-12-09](#what-changed-since-2026-12-09), that section is right. The other role is in [department_admin.md](department_admin.md).
+Items, leads, layouts and email described as planned in section 11 have since been built.
+
+## What changed since 2026-12-09
+
+**Create Quotation** (2026-12-16)
+- The details row (number, layout, dates) scrolls away; a slim bar with the Customer, Items and Terms steps, the fix-before-submitting warning and Submit stays on screen.
+- **Change logo** on the live preview (PNG, JPG or WebP) saves the salesman's own logo (`sales_profiles.logo_image_id`), copied onto each new quotation. **Company logo** switches back to the department or platform logo. Quotations already made keep their copy.
+- Terms and validity typed on a new quotation are saved as your default automatically. Editing an old quotation does not change the default.
+- **Annexure:** search the department library by name, View it, then Add; or upload pages for this quotation only (up to 10 pages in total). The pages print after the quotation in the preview, PDF, print view and customer link. Column `quotations.annexure`.
+
+**Annexures** (`/sales-executive/annexures`, shared with Department Admins)
+- Save a named PDF or picture once; search, View and reuse it on any quotation in the department. Table `annexures`.
+- Only the person who added it or the department admin can delete it. Quotations that already use it keep their pages.
+
+**Items library** (`/sales-executive/items`)
+- Products, accessories, spare parts and consumables with a specification table and sub-products. Import from Excel, CSV or a ZIP with pictures.
+- **Brands:** the Brands box on the item editor holds several brands, each with an extra price (0 for the cheapest). With two or more, the salesman picks one on the quotation, for main lines and consumables. Brand is also an optional search filter.
+- **Price range:** an item and each priced choice can have a lowest and highest price. The server refuses a unit price, or a price after discount, outside the range. Items with a fixed price have no range.
+- **Pictures:** can be hidden per quotation line, including consumables.
+
+**Messages** (`/sales-executive/messages`): a conversation with the department admin; the header bell shows unread messages.
+
+**Permissions:** a department admin can revoke features for one employee (see [department_admin.md](department_admin.md)).
+
+**Navigation now:** Dashboard, Reports, Messages, My Profile; then Create Quotation, Manage Quotations (quotations, customers, items, products, layouts, quotation profile), Lead Management, Follow-ups.
+
+**Security (2026-12-15):** every web response sends frame, content-type, referrer and permissions headers; public `/q/` pages send no referrer. `SecurityIsolationTest.php` calls every record address from another department.
 
 ## Contents
 
@@ -609,14 +635,14 @@ UI changes must follow `.ai/rules/frontend-ui-theme.md`, reuse `@/components/ui`
 ### Tests and commands
 
 ```bash
-php artisan test --compact tests/Feature/SalesExecutiveTest.php   # this module, 46 tests
+php artisan test --compact tests/Feature/SalesExecutiveTest.php   # core tests of this module
 composer test                                                      # Pint + PHPStan level 7 + all tests
 composer ci:check                                                  # what CI runs
 vendor/bin/pint --dirty --format agent                             # format changed PHP
 npm.cmd run types:check; npm.cmd run check; npm.cmd run build      # frontend checks (Windows)
 ```
 
-Baseline for a clean tree: **284 tests, 282 passed, 2 skipped, 2327 assertions** (the 2 skips are Fortify 2FA). There is no frontend test runner.
+Baseline on 2026-12-15: **417 tests, 415 passed, 2 skipped** (the 2 skips are Fortify 2FA). There is no frontend test runner.
 
 Demo data: `SalesExecutiveDemoDataSeeder` puts the same customers and USD laser products into every department.
 

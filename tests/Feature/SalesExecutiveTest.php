@@ -5,6 +5,7 @@ use App\Actions\SalesExecutive\SalesExecutivePermissions;
 use App\Actions\SuperAdmin\FeatureEntitlementService;
 use App\Jobs\SendQuotationEmail;
 use App\Mail\QuotationMail;
+use App\Models\Annexure;
 use App\Models\AuditLog;
 use App\Models\Customer;
 use App\Models\Department;
@@ -5172,4 +5173,82 @@ test('delete all drafts removes only this department\'s drafts matching the list
 
     // Nothing left to delete.
     $this->actingAs($executive)->post($url, ['expected' => 1])->assertSessionHasErrors('expected');
+});
+
+test('annexure pages are kept for the own department only and print after the quotation', function () {
+    $department = seDepartment('Annexure');
+    $executive = seExecutive($department);
+    $customer = seCustomer($department);
+    $product = seProduct($department);
+    $other = seDepartment('Elsewhere');
+    $own = seUploadDesignPage($executive);
+    $foreign = seUploadDesignPage(seExecutive($other));
+
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'customer_id' => $customer->id,
+        'issue_date' => now()->toDateString(),
+        'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        'annexure' => [$own->id, $foreign->id],
+    ])->assertSessionHasNoErrors();
+
+    $quotation = Quotation::query()->where('department_id', $department->id)->latest('id')->firstOrFail();
+    expect($quotation->annexure)->toBe([$own->id])
+        ->and($quotation->usesImage($own->id))->toBeTrue()
+        ->and($quotation->usesImage($foreign->id))->toBeFalse();
+    $this->actingAs($executive)->get(route('sales-executive.quotations.show', $quotation))
+        ->assertInertia(fn (AssertableInertia $page) => $page->has('quotation.annexure_urls', 1));
+});
+
+test('the annexure library is shared inside a department and only the owner or admin deletes', function () {
+    $department = seDepartment('Library');
+    $author = seExecutive($department);
+    $colleague = seExecutive($department);
+    $outsider = seExecutive(seDepartment('Elsewhere'));
+    $page = seUploadDesignPage($author);
+    $foreign = seUploadDesignPage($outsider);
+
+    $this->actingAs($author)->post(route('sales-executive.annexures.store'), ['name' => 'Warranty policy', 'pages' => [$page->id, $foreign->id]])->assertSessionHasNoErrors();
+    $annexure = Annexure::query()->sole();
+    expect($annexure->pages)->toBe([$page->id]);
+    $this->actingAs($author)->post(route('sales-executive.annexures.store'), ['name' => 'Warranty policy', 'pages' => [$page->id]])->assertSessionHasErrors('name');
+
+    $this->actingAs($colleague)->getJson(route('sales-executive.annexures.list'))->assertOk()->assertJsonPath('annexures.0.name', 'Warranty policy')->assertJsonPath('annexures.0.can_delete', false);
+    $this->actingAs($outsider)->getJson(route('sales-executive.annexures.list'))->assertOk()->assertJsonCount(0, 'annexures');
+    $this->actingAs($colleague)->delete(route('sales-executive.annexures.destroy', $annexure))->assertForbidden();
+    $this->actingAs($author)->delete(route('sales-executive.annexures.destroy', $annexure))->assertRedirect();
+    expect(Annexure::query()->count())->toBe(0);
+});
+
+test('a salesman logo stays on their new quotations until changed and never touches earlier ones', function () {
+    Storage::fake(QuotationImage::DISK);
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $colleague = seExecutive($department);
+    Storage::disk(QuotationImage::DISK)->put('quotation-images/logo.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='));
+    $logo = QuotationImage::create(['department_id' => $department->id, 'uploaded_by' => $executive->id, 'path' => 'quotation-images/logo.png', 'width' => 1, 'height' => 1, 'size' => 1]);
+
+    // Someone else's picture cannot become my logo.
+    $this->actingAs($colleague)->putJson(route('sales-executive.quotation-profile.logo'), ['logo_image_id' => $logo->id])->assertUnprocessable();
+    $this->actingAs($executive)->putJson(route('sales-executive.quotation-profile.logo'), ['logo_image_id' => $logo->id])->assertOk();
+
+    $this->actingAs($executive)->get(route('sales-executive.quotations.create'))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('from.logo_url', route('sales-executive.quotation-images.show', $logo->id)));
+
+    $customer = seCustomer($department);
+    $product = seProduct($department);
+    $payload = ['customer_id' => $customer->id, 'currency' => 'USD', 'issue_date' => now()->toDateString(), 'items' => [['product_id' => $product->id, 'quantity' => 1]]];
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), $payload)->assertSessionHasNoErrors();
+    $first = Quotation::latest('id')->firstOrFail();
+
+    expect($first->logoImageId())->toBe($logo->id)
+        ->and($first->usesImage($logo->id))->toBeTrue()
+        ->and(view('pdf.quotation', ['quotation' => $first, 'company' => app(CompanyProfile::class)->get(), 'department' => $department, 'generatedAt' => now()])->render())
+        ->toContain('class="logo" src="data:image/png');
+
+    // Back to the company logo: new quotations follow, the earlier one keeps its copy.
+    $this->actingAs($executive)->putJson(route('sales-executive.quotation-profile.logo'), ['logo_image_id' => null])->assertOk();
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), $payload)->assertSessionHasNoErrors();
+
+    expect(Quotation::latest('id')->firstOrFail()->logoImageId())->toBeNull()
+        ->and($first->refresh()->logoImageId())->toBe($logo->id);
 });

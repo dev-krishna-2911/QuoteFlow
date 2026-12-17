@@ -24,6 +24,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $company_gst
  * @property string|null $industry
  * @property int|null $signature_image_id
+ * @property int|null $logo_image_id
  * @property string|null $default_payment_terms
  * @property string|null $default_delivery_terms
  * @property string|null $default_warranty_terms
@@ -33,7 +34,7 @@ use Illuminate\Support\Carbon;
  */
 #[Fillable([
     'user_id', 'department_id', 'display_name', 'designation', 'contact_email', 'phone',
-    'company_name', 'company_address', 'company_gst', 'industry', 'signature_image_id',
+    'company_name', 'company_address', 'company_gst', 'industry', 'signature_image_id', 'logo_image_id',
     'default_payment_terms', 'default_delivery_terms', 'default_warranty_terms', 'default_validity_days',
 ])]
 class SalesProfile extends Model
@@ -122,7 +123,7 @@ class SalesProfile extends Model
 
         return $this->only([
             'display_name', 'designation', 'contact_email', 'phone', 'company_name',
-            'company_address', 'company_gst', 'industry', 'signature_image_id',
+            'company_address', 'company_gst', 'industry', 'signature_image_id', 'logo_image_id',
         ]);
     }
 

@@ -1,5 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
 import { HandEditedChip } from '@/components/sales-executive/hand-text';
+import { SalesManageTabs } from '@/components/sales-executive/manage-tabs';
 import {
     ApprovalQueue,
     type ApprovalRow,
@@ -48,6 +49,8 @@ export default function DepartmentAdminQuotations({
                         approve it or return it with a comment.
                     </p>
                 </div>
+
+                <SalesManageTabs />
 
                 <ApprovalQueue
                     rows={pending}

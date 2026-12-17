@@ -102,6 +102,8 @@ export type QuotationDocumentData = {
     payment_terms: string | null;
     delivery_terms: string | null;
     warranty_terms: string | null;
+    /** Uploaded pages printed after the quotation. */
+    annexure_urls?: string[];
     sales_executive: string | null;
     customer: QuotationDocumentCustomer;
     items: QuotationDocumentItem[];
@@ -129,6 +131,8 @@ export type QuotationDocumentFrom = {
     phone: string;
     /** Null when there is none or "Print signature" is off. */
     signature_url: string | null;
+    /** The salesman's own logo; the company logo prints without one. */
+    logo_url?: string | null;
 };
 
 export type QuotationDocumentCompany = {
@@ -275,9 +279,9 @@ export function QuotationDocument({
         <header className="flex flex-wrap items-start justify-between gap-6 border-b-2 border-[var(--accent)] pb-3">
             {sectionShown(layout, 'header') && showCompany ? (
                 <div className="min-w-0">
-                    {company.logo_url && (
+                    {(from?.logo_url ?? company.logo_url) && (
                         <img
-                            src={company.logo_url}
+                            src={from?.logo_url ?? company.logo_url ?? ''}
                             alt=""
                             className="mb-2 h-10 w-auto object-contain"
                         />
@@ -896,12 +900,14 @@ export function QuotationDocument({
                 ))}
             </>
         ) : null;
+    // Datasheets of ticked lines, then the annexure.
     const datasheetPages = [
         ...new Set(
             quotation.items.flatMap((item) =>
                 item.attach_datasheet ? (item.datasheet_urls ?? []) : [],
             ),
         ),
+        ...(quotation.annexure_urls ?? []),
     ];
     const totalsShown = sectionShown(layout, 'totals');
 
@@ -1189,7 +1195,7 @@ export function QuotationDocument({
                     >
                         <img
                             src={url}
-                            alt="Datasheet page"
+                            alt="Attached page"
                             className="inline-block max-w-full border border-slate-200"
                             style={
                                 variant === 'page'

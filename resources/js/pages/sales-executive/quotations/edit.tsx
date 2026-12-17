@@ -62,6 +62,7 @@ export default function EditQuotation({
         payment_terms: string | null;
         delivery_terms: string | null;
         warranty_terms: string | null;
+        annexure?: number[];
         assigned_to: number | null;
         customer: { id: number | null } & Partial<
             Record<
@@ -255,6 +256,7 @@ export default function EditQuotation({
                         requirement_source: quotation.requirement_source ?? '',
                         show_comparison: quotation.show_comparison ?? false,
                         layout_id: quotation.layout_id ?? '',
+                        annexure: quotation.annexure ?? [],
                     }}
                 />
             </div>
