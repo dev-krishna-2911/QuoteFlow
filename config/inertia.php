@@ -24,6 +24,23 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | History Encryption
+    |--------------------------------------------------------------------------
+    |
+    | Page data kept in browser history is encrypted with a per-session key.
+    | Logout clears that key (App\Http\Responses\LogoutResponse), so pressing
+    | Back after logging out cannot redraw a signed-in page from history.
+    | Needs a secure context (https or localhost); on plain http elsewhere the
+    | browser falls back to unencrypted history with a console warning.
+    |
+    */
+
+    'history' => [
+        'encrypt' => (bool) env('INERTIA_ENCRYPT_HISTORY', true),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Pages
     |--------------------------------------------------------------------------
     |

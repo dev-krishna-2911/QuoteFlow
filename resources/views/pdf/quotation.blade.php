@@ -432,7 +432,8 @@
     </footer>
 
     @foreach ($designPages['append'] as $appendId)
-        @php($appendUri = $designUri($appendId))
+        {{-- A page of its own on white paper: flattened, so dompdf embeds it quickly. --}}
+        @php($appendUri = $appendId === null ? null : $pageStore->dataUri($designImages->get($appendId), opaque: true))
         @if ($appendUri)
             <div class="design-append"><img class="design" src="{{ $appendUri }}" alt=""></div>
         @endif
@@ -445,7 +446,7 @@
     @php($sheetBox = $own === null ? [165, 230] : [max(40, 210 - $own['margins']['left'] - $own['margins']['right'] - 2), max(60, 297 - $own['margins']['top'] - $own['margins']['bottom'] - 14)])
     @foreach ($datasheetIds as $datasheetId)
         @php($datasheetImage = $datasheetImages->get($datasheetId))
-        @php($datasheetUri = $pageStore->dataUri($datasheetImage))
+        @php($datasheetUri = $pageStore->dataUri($datasheetImage, opaque: true))
         @if ($datasheetUri && $datasheetImage)
             @php($sheetScale = min($sheetBox[0] / max(1, $datasheetImage->width), $sheetBox[1] / max(1, $datasheetImage->height)))
             <div class="datasheet-page"><img src="{{ $datasheetUri }}" alt="" style="width: {{ round($datasheetImage->width * $sheetScale, 1) }}mm; height: {{ round($datasheetImage->height * $sheetScale, 1) }}mm;"></div>

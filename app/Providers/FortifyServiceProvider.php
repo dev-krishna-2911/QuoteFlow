@@ -13,8 +13,10 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
 use Inertia\Inertia;
 use Laravel\Fortify\Contracts\LoginResponse;
+use Laravel\Fortify\Contracts\LogoutResponse;
 use Laravel\Fortify\Features;
 use Laravel\Fortify\Fortify;
+use Laravel\Passkeys\Contracts\PasskeyLoginResponse;
 use Laravel\Passkeys\Contracts\PasskeyUser;
 use Laravel\Passkeys\Passkey;
 use Laravel\Passkeys\Passkeys;
@@ -49,6 +51,18 @@ class FortifyServiceProvider extends ServiceProvider
         $this->app->bind(
             LoginResponse::class,
             \App\Http\Responses\LoginResponse::class,
+        );
+
+        // Passkey login follows the same role routing and refusals as password login.
+        $this->app->singleton(
+            PasskeyLoginResponse::class,
+            \App\Http\Responses\LoginResponse::class,
+        );
+
+        // Logout also wipes the browser's Inertia page history (Back button).
+        $this->app->bind(
+            LogoutResponse::class,
+            \App\Http\Responses\LogoutResponse::class,
         );
     }
 

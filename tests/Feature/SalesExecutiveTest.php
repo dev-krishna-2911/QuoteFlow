@@ -1,8 +1,11 @@
 <?php
 
 use App\Actions\SalesExecutive\CompanyProfile;
+use App\Actions\SalesExecutive\QuotationPdfExports;
+use App\Actions\SalesExecutive\QuotationPdfRenderer;
 use App\Actions\SalesExecutive\SalesExecutivePermissions;
 use App\Actions\SuperAdmin\FeatureEntitlementService;
+use App\Jobs\RenderQuotationPdf;
 use App\Jobs\SendQuotationEmail;
 use App\Mail\QuotationMail;
 use App\Models\Annexure;
@@ -35,6 +38,7 @@ use App\Support\XlsxReader;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia;
 use Tests\Support\XlsxFixture;
@@ -158,7 +162,8 @@ test('super admin without a sales executive membership is denied', function () {
 test('inactive user and inactive department are denied', function () {
     $department = seDepartment();
     $inactiveUser = seExecutive($department, Role::SALES_EXECUTIVE, User::STATUS_INACTIVE);
-    $this->actingAs($inactiveUser)->get('/sales-executive')->assertForbidden();
+    $this->actingAs($inactiveUser)->get('/sales-executive')->assertRedirect(route('login'));
+    $this->assertGuest();
 
     $inactiveDepartment = seDepartment('Closed', Department::STATUS_INACTIVE);
     $member = seExecutive($inactiveDepartment, Role::SALES_EXECUTIVE);
@@ -5251,4 +5256,176 @@ test('a salesman logo stays on their new quotations until changed and never touc
 
     expect(Quotation::latest('id')->firstOrFail()->logoImageId())->toBeNull()
         ->and($first->refresh()->logoImageId())->toBe($logo->id);
+});
+
+// ---------------- Submit for approval needs a complete quotation ----------------
+
+test('submit for approval refuses a quotation without any customer', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $approver = seExecutive($department, Role::DEPARTMENT_ADMIN);
+    $quotation = seQuotation($department, seCustomer($department));
+    $quotation->forceFill(['customer_id' => null])->save();
+
+    $this->actingAs($executive)
+        ->post("/sales-executive/quotations/{$quotation->id}/submit", ['approver_id' => $approver->id])
+        ->assertSessionHasErrors(['quotation' => 'Before submitting for approval, choose the customer. Use Edit to finish the quotation.']);
+
+    expect($quotation->refresh()->status)->toBe(Quotation::STATUS_DRAFT)
+        ->and(AuditLog::query()->where('action', 'quotation.submitted')->count())->toBe(0);
+});
+
+test('a customer typed onto the quotation is enough to submit for approval', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $approver = seExecutive($department, Role::DEPARTMENT_ADMIN);
+    $product = seProduct($department);
+
+    // Typed, not saved to Customers: the quotation keeps only the snapshot.
+    $response = $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'customer_id' => '',
+        'new_customer' => ['name' => 'Walk-in Buyer', 'phone' => '+91 98765 43210'],
+        'issue_date' => now()->toDateString(),
+        'submit' => true,
+        'items' => [['product_id' => $product->id, 'quantity' => 1, 'discount_percent' => 0]],
+    ]);
+
+    $quotation = Quotation::query()->latest('id')->firstOrFail();
+    expect($quotation->customer_id)->toBeNull()
+        ->and($quotation->customer_name)->toBe('Walk-in Buyer');
+    $response->assertRedirect(route('sales-executive.quotations.show', ['quotation' => $quotation, 'submit' => 1]));
+
+    $this->actingAs($executive)
+        ->post("/sales-executive/quotations/{$quotation->id}/submit", ['approver_id' => $approver->id])
+        ->assertSessionHasNoErrors();
+    expect($quotation->refresh()->status)->toBe(Quotation::STATUS_PENDING_APPROVAL);
+});
+
+// ---------------- Background PDF download ----------------
+
+test('download pdf runs in the background and hands the file over once', function () {
+    Storage::fake('local');
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $quotation = seQuotation($department, seCustomer($department));
+
+    // The sync test queue renders at once; a real worker does it in the background.
+    $start = $this->actingAs($executive)
+        ->postJson("/sales-executive/quotations/{$quotation->id}/pdf/export")
+        ->assertStatus(202)
+        ->assertJsonPath('status', 'ready');
+    $export = $start->json('export');
+
+    $this->actingAs($executive)
+        ->getJson("/sales-executive/quotations/{$quotation->id}/pdf/export?export={$export}")
+        ->assertOk()
+        ->assertJsonPath('download_url', "/sales-executive/quotations/{$quotation->id}/pdf/export/download?export={$export}");
+
+    $download = $this->actingAs($executive)
+        ->get("/sales-executive/quotations/{$quotation->id}/pdf/export/download?export={$export}")
+        ->assertOk()
+        ->assertHeader('Content-Type', 'application/pdf')
+        ->assertDownload("quotation-{$quotation->quotation_number}.pdf");
+    expect(file_get_contents($download->baseResponse->getFile()->getPathname()))->toStartWith('%PDF');
+    expect(AuditLog::query()->where('action', 'quotation.pdf_downloaded')->count())->toBe(1);
+
+    // Handed over once: the same export cannot be fetched again.
+    $this->actingAs($executive)
+        ->get("/sales-executive/quotations/{$quotation->id}/pdf/export/download?export={$export}")
+        ->assertNotFound();
+});
+
+test('a background pdf belongs to the person who asked for it', function () {
+    Storage::fake('local');
+    $department = seDepartment();
+    $owner = seExecutive($department);
+    $colleague = seExecutive($department);
+    $quotation = seQuotation($department, seCustomer($department));
+    $other = seQuotation($department, seCustomer($department, 'Other Co'));
+
+    $export = $this->actingAs($owner)
+        ->postJson("/sales-executive/quotations/{$quotation->id}/pdf/export")
+        ->json('export');
+
+    $this->actingAs($colleague)->getJson("/sales-executive/quotations/{$quotation->id}/pdf/export?export={$export}")->assertNotFound();
+    $this->actingAs($colleague)->get("/sales-executive/quotations/{$quotation->id}/pdf/export/download?export={$export}")->assertNotFound();
+    // Nor under another quotation's address, nor with a made-up id.
+    $this->actingAs($owner)->get("/sales-executive/quotations/{$other->id}/pdf/export/download?export={$export}")->assertNotFound();
+    $this->actingAs($owner)->getJson("/sales-executive/quotations/{$quotation->id}/pdf/export?export=../../etc/passwd")->assertNotFound();
+});
+
+test('a queued pdf can be cancelled and the worker then skips it', function () {
+    Storage::fake('local');
+    Queue::fake();
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $quotation = seQuotation($department, seCustomer($department));
+
+    $export = $this->actingAs($executive)
+        ->postJson("/sales-executive/quotations/{$quotation->id}/pdf/export")
+        ->assertStatus(202)
+        ->assertJsonPath('status', 'queued')
+        ->assertJsonPath('download_url', null)
+        ->json('export');
+    Queue::assertPushed(RenderQuotationPdf::class, fn ($job) => $job->exportId === $export);
+
+    $this->actingAs($executive)
+        ->deleteJson("/sales-executive/quotations/{$quotation->id}/pdf/export?export={$export}")
+        ->assertOk();
+
+    app(RenderQuotationPdf::class, ['exportId' => $export])->handle(
+        app(QuotationPdfExports::class),
+        app(QuotationPdfRenderer::class),
+    );
+
+    expect(Storage::disk('local')->files('pdf-exports'))->toBe([]);
+    $this->actingAs($executive)->getJson("/sales-executive/quotations/{$quotation->id}/pdf/export?export={$export}")->assertNotFound();
+});
+
+test('a background pdf whose quotation disappeared is reported as failed', function () {
+    Queue::fake();
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $quotation = seQuotation($department, seCustomer($department));
+    $exports = app(QuotationPdfExports::class);
+    $export = $exports->start($quotation->id, $executive->id, $department->id);
+
+    $quotation->forceFill(['department_id' => seDepartment('Moved')->id])->save();
+    (new RenderQuotationPdf($export))->handle($exports, app(QuotationPdfRenderer::class));
+
+    expect($exports->find($export)['status'] ?? null)->toBe(QuotationPdfExports::FAILED);
+});
+
+test('a background pdf is rendered once even when the queue worker and the spawned process both pick it up', function () {
+    Storage::fake('local');
+    Queue::fake();
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $quotation = seQuotation($department, seCustomer($department));
+    $exports = app(QuotationPdfExports::class);
+    $export = $exports->start($quotation->id, $executive->id, $department->id);
+
+    expect($exports->claim($export))->toBeTrue()
+        ->and($exports->claim($export))->toBeFalse()
+        ->and($exports->find($export)['status'] ?? null)->toBe(QuotationPdfExports::RENDERING);
+
+    // A second runner arriving after the claim leaves the export alone.
+    (new RenderQuotationPdf($export))->handle($exports, app(QuotationPdfRenderer::class));
+    expect($exports->find($export)['status'] ?? null)->toBe(QuotationPdfExports::RENDERING)
+        ->and(Storage::disk('local')->files('pdf-exports'))->toBe([]);
+});
+
+test('the hidden render command builds a queued pdf', function () {
+    Storage::fake('local');
+    Queue::fake();
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $quotation = seQuotation($department, seCustomer($department));
+    $exports = app(QuotationPdfExports::class);
+    $export = $exports->start($quotation->id, $executive->id, $department->id);
+
+    $this->artisan('quotations:render-pdf-export', ['export' => $export])->assertSuccessful();
+
+    expect($exports->find($export)['status'] ?? null)->toBe(QuotationPdfExports::READY)
+        ->and(Storage::disk('local')->files('pdf-exports'))->toHaveCount(1);
 });

@@ -9,6 +9,7 @@ use App\Actions\SalesExecutive\QuotationApprovers;
 use App\Actions\SalesExecutive\QuotationCalculator;
 use App\Actions\SalesExecutive\QuotationImageStore;
 use App\Actions\SalesExecutive\QuotationMailer;
+use App\Actions\SalesExecutive\QuotationPdfExports;
 use App\Actions\SalesExecutive\QuotationPdfRenderer;
 use App\Actions\SalesExecutive\QuotationWorkflow;
 use App\Actions\SalesExecutive\RequirementReader;
@@ -16,6 +17,7 @@ use App\Actions\SalesExecutive\SalesExecutiveContext;
 use App\Actions\SalesExecutive\SalesExecutivePermissions;
 use App\Actions\SuperAdmin\RecordAuditLog;
 use App\Http\Controllers\Controller;
+use App\Jobs\RenderQuotationPdf;
 use App\Models\Annexure;
 use App\Models\AuditLog;
 use App\Models\Customer;
@@ -48,6 +50,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -676,9 +679,35 @@ class QuotationController extends Controller
      */
     private function afterSave(Request $request, Quotation $quotation): RedirectResponse
     {
-        return $request->boolean('submit')
-            ? to_route('sales-executive.quotations.show', ['quotation' => $quotation, 'submit' => 1])
-            : to_route('sales-executive.quotations.show', $quotation);
+        if (! $request->boolean('submit')) {
+            return to_route('sales-executive.quotations.show', $quotation);
+        }
+
+        // Saved, but not complete enough to send: say why instead of opening the dialog.
+        $missing = $this->missingForSubmit($quotation);
+        if ($missing !== null) {
+            Inertia::flash('toast', ['type' => 'error', 'message' => 'Saved as draft. '.$missing]);
+
+            return to_route('sales-executive.quotations.show', $quotation);
+        }
+
+        return to_route('sales-executive.quotations.show', ['quotation' => $quotation, 'submit' => 1]);
+    }
+
+    /**
+     * What a draft still needs before it may go for approval, or null when it
+     * is ready. customer_id is nullable (a customer may be typed onto the
+     * quotation only), so an approver must never receive one with neither a
+     * saved nor a typed customer. Lines are already required on every save.
+     */
+    private function missingForSubmit(Quotation $quotation): ?string
+    {
+        // A customer typed onto the quotation lives only in its snapshot columns.
+        $typed = trim((string) ($quotation->customer_name ?? '')).trim((string) ($quotation->customer_company ?? ''));
+
+        return $quotation->customer_id === null && $typed === ''
+            ? 'Before submitting for approval, choose the customer.'
+            : null;
     }
 
     /** Approvers one submission can go to. */
@@ -697,6 +726,11 @@ class QuotationController extends Controller
         $department = $this->context->department($request);
         $this->ensureDepartment($quotation, $department);
         $user = $this->context->user($request);
+
+        $missing = $this->missingForSubmit($quotation);
+        if ($missing !== null) {
+            throw ValidationException::withMessages(['quotation' => $missing.' Use Edit to finish the quotation.']);
+        }
 
         $validated = $request->validate([
             // One approver (approver_id) or several (approver_ids); any of
@@ -1228,6 +1262,78 @@ class QuotationController extends Controller
             'Content-Disposition' => 'attachment; filename="quotation-'.$quotation->quotation_number.'.pdf"',
             'Cache-Control' => 'private, no-store, max-age=0',
         ]);
+    }
+
+    /**
+     * Background "Download PDF": queue the PDF and answer at once, so the
+     * user keeps working while the queue worker renders it.
+     */
+    public function pdfExportStart(Request $request, Quotation $quotation, QuotationPdfExports $exports): JsonResponse
+    {
+        $department = $this->authorizePdf($request, $quotation);
+        $id = $exports->start($quotation->id, $this->context->user($request)->id, $department->id);
+
+        RenderQuotationPdf::dispatch($id);
+        // On `php artisan serve` (one request at a time) render in a separate process.
+        $exports->spawnRenderer($id);
+
+        return response()->json($this->exportState($exports, $quotation, $id), 202);
+    }
+
+    public function pdfExportStatus(Request $request, Quotation $quotation, QuotationPdfExports $exports): JsonResponse
+    {
+        $this->authorizePdf($request, $quotation);
+        $export = $exports->findFor((string) $request->query('export'), $quotation->id, $this->context->user($request)->id);
+        abort_if($export === null, 404);
+
+        return response()->json($this->exportState($exports, $quotation, (string) $request->query('export')));
+    }
+
+    public function pdfExportDownload(Request $request, Quotation $quotation, QuotationPdfExports $exports): BinaryFileResponse
+    {
+        $department = $this->authorizePdf($request, $quotation);
+        $user = $this->context->user($request);
+        $id = (string) $request->query('export');
+        $export = $exports->findFor($id, $quotation->id, $user->id);
+        $path = $export !== null && $export['status'] === QuotationPdfExports::READY ? $exports->absolutePath($id) : null;
+        abort_if($path === null, 404);
+
+        $this->audit($request, 'quotation.pdf_downloaded', $user, $quotation, $department, [
+            'quotation_number' => $quotation->quotation_number,
+        ]);
+        $exports->forgetState($id); // the file itself goes once it is sent
+
+        return response()->download($path, 'quotation-'.$quotation->quotation_number.'.pdf', [
+            'Content-Type' => 'application/pdf',
+            'Cache-Control' => 'private, no-store, max-age=0',
+        ])->deleteFileAfterSend();
+    }
+
+    /** The page gave up waiting (no queue worker) and downloads directly instead. */
+    public function pdfExportCancel(Request $request, Quotation $quotation, QuotationPdfExports $exports): JsonResponse
+    {
+        $this->authorizePdf($request, $quotation);
+        $id = (string) $request->query('export');
+
+        if ($exports->findFor($id, $quotation->id, $this->context->user($request)->id) !== null) {
+            $exports->forget($id);
+        }
+
+        return response()->json(['status' => 'cancelled']);
+    }
+
+    /** @return array{export:string, status:string, download_url:?string} */
+    private function exportState(QuotationPdfExports $exports, Quotation $quotation, string $id): array
+    {
+        $status = $exports->find($id)['status'] ?? QuotationPdfExports::FAILED;
+
+        return [
+            'export' => $id,
+            'status' => $status,
+            'download_url' => $status === QuotationPdfExports::READY
+                ? route('sales-executive.quotations.pdf.export.download', ['quotation' => $quotation, 'export' => $id], false)
+                : null,
+        ];
     }
 
     private function authorizePdf(Request $request, Quotation $quotation): Department

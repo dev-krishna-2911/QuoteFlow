@@ -3,7 +3,6 @@ import {
     ArrowLeft,
     CheckCircle2,
     Copy,
-    Download,
     FileText,
     Link2,
     PenLine,
@@ -55,6 +54,14 @@ import type {
 import type { RequirementLead } from '@/components/sales-executive/requirement-panel';
 import type { QuotationRequirement } from '@/lib/quotation-requirement';
 import { formatDate, formatDateTime, formatMoney } from '@/lib/format';
+import {
+    downloadQuotationPdf,
+    isPdfBusy,
+    PdfButtonContent,
+    pdfButtonBusyClass,
+    usePdfDownload,
+} from '@/lib/pdf-download';
+import { cn } from '@/lib/utils';
 
 type Item = {
     group_id?: number | null;
@@ -236,6 +243,7 @@ export default function ShowQuotation({
     const page = usePage();
     const [linkUrl, setLinkUrl] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
+    const pdfPhase = usePdfDownload(quotation.id);
     const actions = quotation.actions;
     const money = (value: number) => formatMoney(value, quotation.currency);
     // "Edit manually" from the form's preview opens the editor here (?hand=1).
@@ -455,16 +463,21 @@ export default function ShowQuotation({
                         )}
                         {abilities.pdf && (
                             <Button
-                                asChild
+                                type="button"
                                 variant="outline"
-                                className="h-10 border-slate-300"
+                                className={cn(
+                                    'relative h-10 overflow-hidden border-slate-300',
+                                    pdfButtonBusyClass(pdfPhase),
+                                )}
+                                aria-busy={isPdfBusy(pdfPhase)}
+                                onClick={() =>
+                                    void downloadQuotationPdf(
+                                        quotation.id,
+                                        quotation.number,
+                                    )
+                                }
                             >
-                                <a
-                                    href={`${basePath}/${quotation.id}/pdf/download`}
-                                >
-                                    <Download className="size-4" />
-                                    Download PDF
-                                </a>
+                                <PdfButtonContent phase={pdfPhase} />
                             </Button>
                         )}
                         {actions.submit && abilities.update && (

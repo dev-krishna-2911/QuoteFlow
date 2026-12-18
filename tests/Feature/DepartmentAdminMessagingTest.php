@@ -140,3 +140,28 @@ test('approval requests show with their note and can be approved or rejected', f
         ->and($second->refresh()->status)->toBe(Quotation::STATUS_DRAFT)
         ->and($second->return_comment)->toBe('Too high');
 });
+
+test('the unread badge endpoint counts only the signed-in person\'s own unread messages', function () {
+    [, $admin, $employee] = damDepartment('Own');
+    [, $otherAdmin] = damDepartment('Other');
+
+    $this->get('/messages/unread-count')->assertRedirect('/login');
+    $this->actingAs($admin)->getJson('/messages/unread-count')->assertOk()->assertExactJson(['unread' => 0]);
+
+    $this->actingAs($employee)->post('/sales-executive/messages', ['body' => 'One']);
+    $this->actingAs($employee)->post('/sales-executive/messages', ['body' => 'Two']);
+
+    $this->actingAs($admin)->getJson('/messages/unread-count')
+        ->assertOk()
+        ->assertExactJson(['unread' => 2])
+        ->assertHeader('Cache-Control', 'no-store, private');
+    // Another department's admin never sees them.
+    $this->actingAs($otherAdmin)->getJson('/messages/unread-count')->assertExactJson(['unread' => 0]);
+    // Polling the count does not mark anything read.
+    $this->actingAs($admin)->getJson('/messages/unread-count')->assertExactJson(['unread' => 2]);
+
+    $this->actingAs($admin)->post('/department-admin/messages/'.$employee->id, ['body' => 'Reply']);
+    $this->actingAs($employee)->getJson('/messages/unread-count')->assertExactJson(['unread' => 1]);
+    $this->actingAs($admin)->get('/department-admin/messages?employee='.$employee->id);
+    $this->actingAs($admin)->getJson('/messages/unread-count')->assertExactJson(['unread' => 0]);
+});

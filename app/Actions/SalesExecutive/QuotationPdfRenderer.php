@@ -18,6 +18,12 @@ class QuotationPdfRenderer
 
     public function render(Quotation $quotation): string
     {
+        // Safety net: a long quotation with many pictures must not be cut off
+        // by PHP's default 30-second limit halfway through the PDF.
+        if (function_exists('set_time_limit') && (int) ini_get('max_execution_time') !== 0) {
+            @set_time_limit(120);
+        }
+
         $quotation->loadMissing([
             'customer',
             'items.image',

@@ -13,7 +13,10 @@ import {
     UserCircle,
 } from 'lucide-react';
 import { useState } from 'react';
-import { MessageBell } from '@/components/messages/message-bell';
+import {
+    MessageBell,
+    UnreadMessagesBadge,
+} from '@/components/messages/message-bell';
 import PlatformLogo from '@/components/platform-logo';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -291,6 +294,10 @@ function SalesExecutiveShell({ children }: { children: React.ReactNode }) {
                                                         {followUpsOverdue}
                                                     </span>
                                                 )}
+                                            {item.href ===
+                                                '/sales-executive/messages' && (
+                                                <UnreadMessagesBadge />
+                                            )}
                                         </Link>
                                     </li>
                                 );

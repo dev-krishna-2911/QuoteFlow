@@ -140,6 +140,13 @@ import {
 } from '@/lib/quotation-terms';
 import { formatDate, formatDateTime } from '@/lib/format';
 import {
+    downloadQuotationPdf,
+    isPdfBusy,
+    PdfButtonContent,
+    pdfButtonBusyClass,
+    usePdfDownload,
+} from '@/lib/pdf-download';
+import {
     type UploadedPicture,
     uploadQuotationPicture,
 } from '@/lib/quotation-image-upload';
@@ -1431,10 +1438,20 @@ export function QuotationForm({
     const checks = useMemo((): QuotationCheck[] => {
         const list: QuotationCheck[] = [];
 
-        if (form.data.customer_id === '') {
+        // A customer typed onto this quotation (name and phone) counts as
+        // chosen, exactly as auto-save and the server treat it.
+        if (
+            form.data.customer_id === '' &&
+            !typedCustomerReady(form.data.new_customer)
+        ) {
+            const typedName = (form.data.new_customer?.name ?? '').trim();
+
             list.push({
                 level: 'block',
-                text: 'Choose the customer.',
+                text:
+                    typedName === ''
+                        ? 'Choose the customer.'
+                        : `Add a 7–15 digit phone number for ${typedName}.`,
                 target: 'quotation-customer',
             });
         }
@@ -1633,6 +1650,7 @@ export function QuotationForm({
         return list;
     }, [
         form.data.customer_id,
+        form.data.new_customer,
         form.data.items,
         productMap,
         maxDiscountPercent,
@@ -2501,13 +2519,16 @@ export function QuotationForm({
     }, []);
 
     // Download PDF: the PDF is made from the saved quotation, so unsaved
-    // changes are saved as a draft first.
-    const [pdfBusy, setPdfBusy] = useState(false);
+    // changes are saved as a draft first. The PDF itself is then made in the
+    // background (lib/pdf-download): the user keeps working meanwhile.
+    const [pdfSaving, setPdfSaving] = useState(false);
+    const pdfPhase = usePdfDownload(savedId);
+    const pdfBusy = pdfSaving || isPdfBusy(pdfPhase);
     const [layoutDialog, setLayoutDialog] = useState(false);
     // Terms show as a summary; Change opens the editors. Errors open them.
     const [termsOpen, setTermsOpen] = useState(false);
     const downloadPdf = async () => {
-        setPdfBusy(true);
+        setPdfSaving(true);
 
         try {
             const payload = JSON.stringify({
@@ -2543,11 +2564,12 @@ export function QuotationForm({
                 return;
             }
 
-            window.location.assign(
-                `/sales-executive/quotations/${id}/pdf/download`,
+            void downloadQuotationPdf(
+                id,
+                autosaveNumber ?? quotationNumber ?? `quotation #${id}`,
             );
         } finally {
-            setPdfBusy(false);
+            setPdfSaving(false);
         }
     };
 
@@ -2608,6 +2630,26 @@ export function QuotationForm({
         submit?: boolean;
         generateLink?: boolean;
     }) => {
+        // Approval needs a complete quotation: show what is missing instead
+        // of saving and opening the approval dialog. Save draft still works.
+        const blockingChecks = checks.filter(
+            (check) => check.level === 'block',
+        );
+
+        if (options.submit && blockingChecks.length > 0) {
+            toast.error(
+                blockingChecks.length === 1
+                    ? `Before submitting: ${blockingChecks[0].text}`
+                    : `Fix the ${blockingChecks.length} problems under Checks before submitting.`,
+            );
+            document.getElementById('quotation-checks')?.scrollIntoView({
+                behavior: 'smooth',
+                block: 'center',
+            });
+
+            return;
+        }
+
         // Stop auto-saving and let a running auto-save finish first, so the
         // buttons update the auto-saved draft instead of creating another.
         stoppedRef.current = true;
@@ -3171,6 +3213,7 @@ export function QuotationForm({
                 pdfDisabled={
                     pdfBusy || (savedId === undefined && !autosaveReady)
                 }
+                pdfBusy={pdfBusy}
                 onLayout={() => {
                     if (layouts) {
                         setLayoutDialog(true);
@@ -5292,10 +5335,13 @@ export function QuotationForm({
                             <Button
                                 type="button"
                                 variant="outline"
-                                className="h-11 border-slate-300"
+                                className={cn(
+                                    'relative h-11 overflow-hidden border-slate-300',
+                                    pdfButtonBusyClass(pdfPhase),
+                                )}
                                 disabled={
                                     form.processing ||
-                                    pdfBusy ||
+                                    pdfSaving ||
                                     (savedId === undefined && !autosaveReady)
                                 }
                                 title={
@@ -5304,13 +5350,16 @@ export function QuotationForm({
                                         : 'Saves your changes as a draft, then downloads the PDF.'
                                 }
                                 onClick={() => void downloadPdf()}
+                                aria-busy={pdfBusy}
                             >
-                                {pdfBusy ? (
-                                    <Loader2 className="size-4 animate-spin" />
+                                {pdfSaving ? (
+                                    <>
+                                        <Loader2 className="size-4 animate-spin" />
+                                        Saving draft…
+                                    </>
                                 ) : (
-                                    <Download className="size-4" />
+                                    <PdfButtonContent phase={pdfPhase} />
                                 )}
-                                Download PDF
                             </Button>
                             <Button
                                 asChild
@@ -6957,6 +7006,7 @@ function QuotationStatusStrip({
     busy,
     canGenerateLink,
     pdfDisabled,
+    pdfBusy = false,
     onLayout,
     onJump,
     onSaveDraft,
@@ -6976,6 +7026,8 @@ function QuotationStatusStrip({
     busy: boolean;
     canGenerateLink: boolean;
     pdfDisabled: boolean;
+    /** A background PDF download is running for this quotation. */
+    pdfBusy?: boolean;
     onLayout: () => void;
     onJump: (id: string) => void;
     onSaveDraft: () => void;
@@ -7128,8 +7180,12 @@ function QuotationStatusStrip({
                                 disabled={busy || pdfDisabled}
                                 onSelect={onDownloadPdf}
                             >
-                                <Download className="size-4" />
-                                Download PDF
+                                {pdfBusy ? (
+                                    <Loader2 className="size-4 animate-spin" />
+                                ) : (
+                                    <Download className="size-4" />
+                                )}
+                                {pdfBusy ? 'Preparing PDF…' : 'Download PDF'}
                             </DropdownMenuItem>
                             <DropdownMenuSeparator />
                             <DropdownMenuItem

@@ -159,7 +159,9 @@ test('a deactivated account loses every module', function () {
         $user = secUser($slug, $own);
         $user->forceFill(['status' => User::STATUS_INACTIVE])->save();
 
-        $this->actingAs($user)->get($url)->assertForbidden();
+        // Signed out on the spot rather than shown a 403 with no way to log out.
+        $this->actingAs($user)->get($url)->assertRedirect(route('login'));
+        $this->assertGuest();
     }
 });
 

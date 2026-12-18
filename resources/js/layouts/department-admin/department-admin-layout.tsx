@@ -1,6 +1,9 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { ChevronRight, Menu } from 'lucide-react';
-import { MessageBell } from '@/components/messages/message-bell';
+import {
+    MessageBell,
+    UnreadMessagesBadge,
+} from '@/components/messages/message-bell';
 import { useState } from 'react';
 import PlatformLogo from '@/components/platform-logo';
 import { UserMenuContent } from '@/components/user-menu-content';
@@ -86,6 +89,10 @@ export default function DepartmentAdminLayout({
                                     <span className="truncate">
                                         {item.title}
                                     </span>
+                                    {item.href ===
+                                        '/department-admin/messages' && (
+                                        <UnreadMessagesBadge />
+                                    )}
                                 </Link>
                             </li>
                         );

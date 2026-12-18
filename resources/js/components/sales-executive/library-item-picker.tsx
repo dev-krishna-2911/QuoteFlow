@@ -776,8 +776,11 @@ export function LibraryItemPicker({
                                 className="h-20 w-28 shrink-0 rounded-lg border border-slate-200 bg-white object-contain"
                             />
                         ) : null}
-                        <div className="min-w-0 flex-1">
-                            <p className="text-base font-semibold text-slate-900">
+                        {/* min-w keeps the title readable: when the row is
+                            too narrow the inputs wrap below instead of
+                            squeezing the name into one word per line. */}
+                        <div className="min-w-56 flex-1">
+                            <p className="text-base font-semibold break-words text-slate-900">
                                 {item.name}
                             </p>
                             <p className="text-xs text-slate-500">
@@ -797,7 +800,7 @@ export function LibraryItemPicker({
                                 </p>
                             ) : null}
                         </div>
-                        <div className="flex gap-3">
+                        <div className="flex flex-wrap gap-3">
                             <div className="flex w-24 flex-col gap-1">
                                 <label
                                     htmlFor="machine-qty"

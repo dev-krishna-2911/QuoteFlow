@@ -193,8 +193,9 @@ test('9 deactivated department admin cannot log in', function () {
 
     expect($this->isAuthenticated())->toBeFalse();
 
-    // And cannot reach the dashboard.
-    $this->actingAs($user)->get(route('department-admin.dashboard'))->assertForbidden();
+    // And cannot reach the dashboard: a deactivated session is signed out.
+    $this->actingAs($user)->get(route('department-admin.dashboard'))->assertRedirect(route('login'));
+    $this->assertGuest();
 });
 
 // Test 10: Super Admin can view and manage all departments and admins.

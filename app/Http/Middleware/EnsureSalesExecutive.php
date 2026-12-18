@@ -52,8 +52,12 @@ class EnsureSalesExecutive
 
     private static function adminMayOpen(Request $request): bool
     {
-        $name = (string) $request->route()?->getName();
+        return self::adminMayOpenRoute((string) $request->route()?->getName());
+    }
 
+    /** Whether a Department Admin (without the Sales Executive role) may open this named route. */
+    public static function adminMayOpenRoute(string $name): bool
+    {
         if (! str_starts_with($name, 'sales-executive.')) {
             return false;
         }

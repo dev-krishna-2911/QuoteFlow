@@ -208,6 +208,14 @@ export function SubmitForApprovalButton({
                             withdraw it with Edit.
                         </DialogDescription>
                     </DialogHeader>
+                    {errors.quotation && (
+                        <p
+                            role="alert"
+                            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+                        >
+                            {errors.quotation}
+                        </p>
+                    )}
                     {approvers.length === 0 ? (
                         <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
                             Nobody else in your department can approve

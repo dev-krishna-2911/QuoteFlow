@@ -101,7 +101,7 @@ final class QuotationImageStore
     }
 
     /** The picture as a data URI, for the PDF (dompdf reads it without a web request). */
-    public function dataUri(?QuotationImage $image): ?string
+    public function dataUri(?QuotationImage $image, bool $opaque = false): ?string
     {
         if (! $image instanceof QuotationImage) {
             return null;
@@ -113,6 +113,53 @@ final class QuotationImageStore
             return null;
         }
 
-        return 'data:image/png;base64,'.base64_encode((string) $disk->get($image->path));
+        $png = (string) $disk->get($image->path);
+
+        if ($opaque) {
+            $png = $this->flattenOntoWhite($png) ?? $png;
+        }
+
+        return 'data:image/png;base64,'.base64_encode($png);
+    }
+
+    /**
+     * Every stored picture keeps an alpha channel, and dompdf splits alpha
+     * off pixel by pixel in PHP: about 3 seconds for one A4-sized page, so a
+     * quotation with an 8-page annexure ran past PHP's 30-second limit and
+     * the download failed. A page printed alone on white paper looks the same
+     * flattened onto white, and an opaque PNG is embedded almost as-is.
+     * Only for whole pages (datasheet, annexure, added design pages); logos
+     * and product pictures keep their transparency.
+     */
+    private function flattenOntoWhite(string $png): ?string
+    {
+        $source = @imagecreatefromstring($png);
+
+        if ($source === false) {
+            return null;
+        }
+
+        $width = imagesx($source);
+        $height = imagesy($source);
+        $canvas = imagecreatetruecolor($width, $height);
+
+        if ($canvas === false) {
+            return null;
+        }
+
+        $white = imagecolorallocate($canvas, 255, 255, 255);
+
+        if ($white !== false) {
+            imagefilledrectangle($canvas, 0, 0, $width, $height, $white);
+        }
+
+        imagealphablending($canvas, true);
+        imagecopy($canvas, $source, 0, 0, 0, 0, $width, $height);
+        imagesavealpha($canvas, false);
+
+        ob_start();
+        imagepng($canvas, null, 6);
+
+        return (string) ob_get_clean();
     }
 }

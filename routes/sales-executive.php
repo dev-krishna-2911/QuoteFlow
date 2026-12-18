@@ -113,6 +113,11 @@ Route::middleware(['auth', 'verified', 'sales_executive', 'department_operationa
         Route::get('quotations/{quotation}/print', [QuotationController::class, 'print'])->name('quotations.print');
         Route::get('quotations/{quotation}/pdf', [QuotationController::class, 'pdf'])->name('quotations.pdf');
         Route::get('quotations/{quotation}/pdf/download', [QuotationController::class, 'pdfDownload'])->name('quotations.pdf.download');
+        // Background download: the queue worker renders, the page polls (?export=<id>).
+        Route::post('quotations/{quotation}/pdf/export', [QuotationController::class, 'pdfExportStart'])->middleware('throttle:20,1')->name('quotations.pdf.export.start');
+        Route::get('quotations/{quotation}/pdf/export', [QuotationController::class, 'pdfExportStatus'])->name('quotations.pdf.export.status');
+        Route::get('quotations/{quotation}/pdf/export/download', [QuotationController::class, 'pdfExportDownload'])->name('quotations.pdf.export.download');
+        Route::delete('quotations/{quotation}/pdf/export', [QuotationController::class, 'pdfExportCancel'])->name('quotations.pdf.export.cancel');
         Route::post('quotations/{quotation}/links', [QuotationController::class, 'createLink'])
             ->middleware('feature_enabled:SECURE_QUOTATION_LINKS')
             ->name('quotations.links.store');
