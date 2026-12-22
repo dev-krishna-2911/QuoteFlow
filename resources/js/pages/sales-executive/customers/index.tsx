@@ -27,7 +27,12 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+    STATE_LIST_ID,
+    StateSuggestions,
+} from '@/components/sales-executive/state-suggestions';
 import { formatCurrency, formatDate } from '@/lib/format';
+import type { StateOption } from '@/lib/gst';
 
 type Customer = {
     id: number;
@@ -62,8 +67,10 @@ export default function CustomersIndex({
     filters,
     counts,
     abilities,
+    states,
 }: {
     department: { id: number; name: string; code: string | null };
+    states: StateOption[];
     customers: Paginated<Customer>;
     filters: { search: string; status: StatusFilter };
     counts: { active: number; archived: number };
@@ -131,6 +138,7 @@ export default function CustomersIndex({
     return (
         <>
             <Head title="Customers" />
+            <StateSuggestions states={states} />
             <div className="flex flex-col gap-6">
                 <SalesPageHeading
                     title="Customers"
@@ -563,7 +571,12 @@ function CustomerFormDialog({
                         />
                     </div>
                     <CustomerField form={form} name="city" label="City" />
-                    <CustomerField form={form} name="state" label="State" />
+                    <CustomerField
+                        form={form}
+                        name="state"
+                        label="State"
+                        list={STATE_LIST_ID}
+                    />
                     <CustomerField
                         form={form}
                         name="tax_number"
@@ -631,6 +644,7 @@ function CustomerField({
     name,
     label,
     type = 'text',
+    list,
 }: {
     form: {
         data: Record<CustomerFieldName, string>;
@@ -640,6 +654,8 @@ function CustomerField({
     name: CustomerFieldName;
     label: string;
     type?: string;
+    /** A datalist of suggestions (the Indian states). */
+    list?: string;
 }) {
     const id = `customer-${name}`;
     const error = form.errors[name];
@@ -652,6 +668,8 @@ function CustomerField({
             <Input
                 id={id}
                 type={type}
+                list={list}
+                autoComplete={list ? 'off' : undefined}
                 value={form.data[name]}
                 onChange={(event) => form.setData(name, event.target.value)}
                 className="mt-1 h-10 border-slate-300 bg-white text-slate-900"

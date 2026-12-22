@@ -16,10 +16,13 @@ use App\Models\Quotation;
 use App\Models\Role;
 use App\Models\User;
 use App\Support\Feature;
+use App\Support\IndianStates;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -187,11 +190,79 @@ class DepartmentAdminController extends Controller
                 ->values()
                 ->all(),
             'passwordRules' => Password::defaults()->toPasswordRulesString(),
+        ]);
+    }
+
+    /** Company details printed on this department's quotations; the state decides CGST+SGST or IGST. */
+    public function company(Request $request): Response
+    {
+        $department = $this->assignedDepartment($request);
+        $profile = app(CompanyProfile::class)->get($department);
+        $platform = app(CompanyProfile::class)->get();
+
+        return Inertia::render('department-admin/company', [
+            'department' => $this->departmentPayload($department),
+            'company' => [
+                'company_name' => (string) $department->company_name,
+                'company_address' => (string) $department->company_address,
+                'company_gst' => (string) $department->company_gst,
+                'company_state' => (string) $department->company_state,
+            ],
+            // What prints where a field is left empty (the platform settings).
+            'fallback' => [
+                'company_name' => $platform['name'],
+                'company_address' => $platform['address'],
+            ],
+            'effectiveState' => $profile['state'] === '' ? null : [
+                'code' => $profile['state'],
+                'name' => IndianStates::STATES[$profile['state']] ?? '',
+            ],
+            'states' => IndianStates::options(),
             'logo' => [
-                'url' => app(CompanyProfile::class)->get($department)['logo_url'],
+                'url' => $profile['logo_url'],
                 'own' => $department->logo_path !== null,
             ],
         ]);
+    }
+
+    public function updateCompany(Request $request, RecordAuditLog $audit): RedirectResponse
+    {
+        $department = $this->assignedDepartment($request);
+        $data = $request->validate([
+            'company_name' => ['nullable', 'string', 'max:160'],
+            'company_address' => ['nullable', 'string', 'max:500'],
+            'company_gst' => ['nullable', 'string', 'regex:/^\s*\d{2}[A-Za-z0-9]{13}\s*$/'],
+            'company_state' => ['nullable', 'string', Rule::in(IndianStates::codes())],
+        ], [
+            'company_gst.regex' => 'A GST number has 15 letters and digits and starts with the 2-digit state code, e.g. 24ABCDE1234F1Z5.',
+        ]);
+
+        $clean = fn (mixed $value): ?string => trim((string) $value) === '' ? null : trim((string) $value);
+        $gst = $clean($data['company_gst'] ?? null);
+        $gst = $gst === null ? null : strtoupper($gst);
+        $state = $clean($data['company_state'] ?? null);
+        $fromGst = IndianStates::codeFromGstin($gst);
+
+        if ($state !== null && $fromGst !== null && $state !== $fromGst) {
+            throw ValidationException::withMessages([
+                'company_state' => 'The GST number is from '.IndianStates::STATES[$fromGst].'. Pick that state or check the number.',
+            ]);
+        }
+
+        $department->forceFill([
+            'company_name' => $clean($data['company_name'] ?? null),
+            'company_address' => $clean($data['company_address'] ?? null),
+            'company_gst' => $gst,
+            // Left empty: taken from the GST number.
+            'company_state' => $state ?? $fromGst,
+        ])->save();
+
+        $audit->fromRequest($request, 'department.company_updated', Department::class, $department->id, $department->id, 'success', [
+            'company_state' => $department->company_state,
+        ]);
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Company details saved. New quotations use them.']);
+
+        return back();
     }
 
     /** The logo printed on this department's quotations. */

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { HandEditDialog } from '@/components/sales-executive/hand-edit-dialog';
 import { amountOf, plainOf } from '@/components/sales-executive/hand-text';
 import type { HandEdits } from '@/components/sales-executive/hand-text';
+import { gstLines } from '@/lib/gst';
 import {
     QuotationDocument,
     formatMoney,
@@ -65,6 +66,9 @@ export function handDifferences(
         money,
     ]);
     known.set('t.tax', ['Tax', quotation.tax_total, money]);
+    for (const line of gstLines(quotation.gst_split, quotation.tax_total)) {
+        known.set(line.key, [line.label, line.amount, money]);
+    }
     known.set('t.grand', ['Grand total', quotation.total, money]);
 
     const rows = arrangeLines(quotation.items).rows;
@@ -83,6 +87,16 @@ export function handDifferences(
             percent,
         ]);
         known.set(`r${index}.tax`, [`${name}: tax`, item.tax_rate, percent]);
+        known.set(`r${index}.cgst`, [
+            `${name}: CGST`,
+            item.tax_rate / 2,
+            percent,
+        ]);
+        known.set(`r${index}.sgst`, [
+            `${name}: SGST`,
+            item.tax_rate / 2,
+            percent,
+        ]);
         known.set(`r${index}.amount`, [
             `${name}: line total`,
             item.line_total,

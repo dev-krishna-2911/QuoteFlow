@@ -34,6 +34,7 @@ type Profile = {
     company_name: string | null;
     company_address: string | null;
     company_gst: string | null;
+    company_state: string | null;
     industry: string | null;
     default_payment_terms: string | null;
     default_delivery_terms: string | null;
@@ -41,17 +42,30 @@ type Profile = {
     default_validity_days: number | null;
     signature_image_id: number | null;
     signature_url: string | null;
+    logo_image_id: number | null;
+    logo_url: string | null;
 };
 
 type FormValues = {
-    [K in Exclude<keyof Profile, 'signature_url'>]: K extends
+    [K in Exclude<keyof Profile, 'signature_url' | 'logo_url'>]: K extends
         | 'default_validity_days'
         | 'signature_image_id'
+        | 'logo_image_id'
         ? number | ''
         : string;
 };
 
 const SUMMARY_TOTAL = 9;
+
+type DepartmentCompany = {
+    company_name: string;
+    company_address: string;
+    company_gst: string;
+    company_state: string;
+    company_state_name: string;
+};
+
+type StateOption = { code: string; name: string };
 
 /**
  * Manage Quotations → Quotation profile (newquotation.md P5): what customers
@@ -63,12 +77,18 @@ export default function QuotationProfile({
     saved,
     missing,
     maxValidityDays,
+    departmentCompany,
+    departmentLogoUrl,
+    states,
     abilities,
 }: {
     profile: Profile;
     saved: boolean;
     missing: string[];
     maxValidityDays: number;
+    departmentCompany: DepartmentCompany;
+    departmentLogoUrl: string | null;
+    states: StateOption[];
     abilities: { update: boolean };
 }) {
     const initial = (): FormValues => ({
@@ -79,12 +99,14 @@ export default function QuotationProfile({
         company_name: profile.company_name ?? '',
         company_address: profile.company_address ?? '',
         company_gst: profile.company_gst ?? '',
+        company_state: profile.company_state ?? '',
         industry: profile.industry ?? '',
         default_payment_terms: profile.default_payment_terms ?? '',
         default_delivery_terms: profile.default_delivery_terms ?? '',
         default_warranty_terms: profile.default_warranty_terms ?? '',
         default_validity_days: profile.default_validity_days ?? '',
         signature_image_id: profile.signature_image_id ?? '',
+        logo_image_id: profile.logo_image_id ?? '',
     });
     const form = useForm<FormValues>(initial());
     const [editing, setEditing] = useState(!saved && abilities.update);
@@ -92,6 +114,33 @@ export default function QuotationProfile({
     const [signatureUrl, setSignatureUrl] = useState(profile.signature_url);
     const [signatureBusy, setSignatureBusy] = useState(false);
     const [signatureError, setSignatureError] = useState<string | null>(null);
+    const [logoUrl, setLogoUrl] = useState(profile.logo_url);
+    const [logoBusy, setLogoBusy] = useState(false);
+    const [logoError, setLogoError] = useState<string | null>(null);
+
+    const chooseLogo = async (file: File | undefined) => {
+        setLogoError(null);
+
+        if (!file) {
+            return;
+        }
+
+        setLogoBusy(true);
+
+        try {
+            const picture = await uploadQuotationPicture(file);
+            form.setData('logo_image_id', picture.id);
+            setLogoUrl(picture.url);
+        } catch (problem) {
+            setLogoError(
+                problem instanceof Error
+                    ? problem.message
+                    : 'The logo could not be uploaded.',
+            );
+        } finally {
+            setLogoBusy(false);
+        }
+    };
 
     const chooseSignature = async (file: File | undefined) => {
         setSignatureError(null);
@@ -153,6 +202,8 @@ export default function QuotationProfile({
         form.setData(initial());
         setSignatureUrl(profile.signature_url);
         setSignatureError(null);
+        setLogoUrl(profile.logo_url);
+        setLogoError(null);
         form.clearErrors();
         setEditing(false);
     };
@@ -160,7 +211,12 @@ export default function QuotationProfile({
     const text = (
         key: Exclude<keyof FormValues, 'default_validity_days'>,
         label: string,
-        props: { type?: string; placeholder?: string; maxLength: number },
+        props: {
+            type?: string;
+            placeholder?: string;
+            maxLength: number;
+            inherited?: string;
+        },
     ) => (
         <div>
             <Label htmlFor={key} className="text-slate-700">
@@ -171,12 +227,18 @@ export default function QuotationProfile({
                 type={props.type ?? 'text'}
                 value={form.data[key]}
                 maxLength={props.maxLength}
-                placeholder={props.placeholder}
+                placeholder={props.inherited || props.placeholder}
                 disabled={!editing}
                 onChange={(event) => form.setData(key, event.target.value)}
                 aria-invalid={Boolean(errors[key])}
                 className="mt-1 h-11 border-slate-300 bg-white text-slate-900 disabled:bg-slate-50 disabled:text-slate-600 disabled:opacity-100"
             />
+            {props.inherited !== undefined && (
+                <InheritedHint
+                    own={String(form.data[key])}
+                    inherited={props.inherited}
+                />
+            )}
             {errors[key] && (
                 <p className="mt-1 text-sm text-red-600">{errors[key]}</p>
             )}
@@ -331,17 +393,67 @@ export default function QuotationProfile({
 
                         <Card
                             title="Company"
-                            hint="First filled from the company settings."
+                            hint="Leave a field empty to use your department's company details. Anything you type here wins."
                         >
                             {text('company_name', 'Company name', {
                                 maxLength: 160,
+                                inherited: departmentCompany.company_name,
                             })}
                             {text('company_address', 'Address', {
                                 maxLength: 500,
+                                inherited: departmentCompany.company_address,
                             })}
                             {text('company_gst', 'GST number', {
                                 maxLength: 30,
+                                inherited: departmentCompany.company_gst,
                             })}
+                            <div>
+                                <Label
+                                    htmlFor="company_state"
+                                    className="text-slate-700"
+                                >
+                                    State
+                                </Label>
+                                <select
+                                    id="company_state"
+                                    value={form.data.company_state}
+                                    disabled={!editing}
+                                    onChange={(event) =>
+                                        form.setData(
+                                            'company_state',
+                                            event.target.value,
+                                        )
+                                    }
+                                    aria-invalid={Boolean(errors.company_state)}
+                                    className="mt-1 h-11 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-xs outline-none focus-visible:border-blue-500 focus-visible:ring-[3px] focus-visible:ring-blue-500/30 disabled:bg-slate-50 disabled:text-slate-600"
+                                >
+                                    <option value="">
+                                        {form.data.company_gst.trim() !== ''
+                                            ? 'From your GST number'
+                                            : departmentCompany.company_state_name
+                                              ? `Department's state (${departmentCompany.company_state_name})`
+                                              : 'Not set'}
+                                    </option>
+                                    {states.map((state) => (
+                                        <option
+                                            key={state.code}
+                                            value={state.code}
+                                        >
+                                            {state.name}
+                                        </option>
+                                    ))}
+                                </select>
+                                <p className="mt-1 text-xs text-slate-500">
+                                    Decides the GST: a customer in the same
+                                    state gets CGST + SGST, any other customer
+                                    gets IGST.
+                                </p>
+                                {errors.company_state && (
+                                    <p className="mt-1 text-sm text-red-600">
+                                        {errors.company_state}
+                                    </p>
+                                )}
+                            </div>
                             {text('industry', 'Industry', {
                                 maxLength: 80,
                                 placeholder: 'e.g. Laser machines',
@@ -402,6 +514,76 @@ export default function QuotationProfile({
                             'default_warranty_terms',
                             'Warranty',
                             WARRANTY_PRESETS,
+                        )}
+                    </Card>
+
+                    <Card
+                        title="Logo on quotations"
+                        hint="Printed at the top of your quotations. Leave it empty to use your department's logo."
+                    >
+                        <div className="flex flex-wrap items-center gap-4">
+                            <div className="flex h-20 w-48 items-center justify-center rounded-lg border border-slate-200 bg-white p-2">
+                                {(logoUrl ?? departmentLogoUrl) ? (
+                                    <img
+                                        src={logoUrl ?? departmentLogoUrl ?? ''}
+                                        alt="Logo on your quotations"
+                                        className="max-h-full max-w-full object-contain"
+                                    />
+                                ) : (
+                                    <span className="text-xs text-slate-400">
+                                        No logo
+                                    </span>
+                                )}
+                            </div>
+                            <p className="text-sm text-slate-600">
+                                {logoUrl
+                                    ? 'Your own logo.'
+                                    : "Your department's logo."}
+                            </p>
+                            {editing && (
+                                <div className="flex gap-2">
+                                    <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
+                                        <Upload className="size-4" />
+                                        {logoBusy
+                                            ? 'Uploading…'
+                                            : 'Upload my logo'}
+                                        <input
+                                            type="file"
+                                            accept="image/png,image/jpeg,image/webp"
+                                            className="sr-only"
+                                            disabled={logoBusy}
+                                            onChange={(event) => {
+                                                void chooseLogo(
+                                                    event.target.files?.[0],
+                                                );
+                                                event.target.value = '';
+                                            }}
+                                        />
+                                    </label>
+                                    {logoUrl && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            className="border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+                                            onClick={() => {
+                                                form.setData(
+                                                    'logo_image_id',
+                                                    '',
+                                                );
+                                                setLogoUrl(null);
+                                            }}
+                                        >
+                                            <Trash2 className="size-4" />
+                                            Use department logo
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                        {(logoError ?? errors.logo_image_id) && (
+                            <p className="text-sm text-red-600">
+                                {logoError ?? errors.logo_image_id}
+                            </p>
                         )}
                     </Card>
 
@@ -519,5 +701,20 @@ function Card({
             {hint && <p className="text-sm text-slate-500">{hint}</p>}
             <div className="mt-4 grid gap-4">{children}</div>
         </section>
+    );
+}
+
+/** Under a company field: what prints when it is left empty. */
+function InheritedHint({ own, inherited }: { own: string; inherited: string }) {
+    if (inherited.trim() === '') {
+        return null;
+    }
+
+    return (
+        <p className="mt-1 text-xs text-slate-500">
+            {own.trim() === ''
+                ? "Using your department's details."
+                : `Your own value. The department's is: ${inherited}`}
+        </p>
     );
 }

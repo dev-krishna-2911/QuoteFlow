@@ -25,6 +25,15 @@ final class ItemImportEntry
 
     public bool $hasSubs = false;
 
+    /** Some sub-products came from a Sub-products sheet (they replace the saved ones). */
+    public bool $subsFromSheet = false;
+
+    /** A saved item that is not in the file, here only to take new sub-products. */
+    public bool $onlyLinks = false;
+
+    /** @var list<string> Main items this line is a sub-product of ("Sub-product of"). */
+    public array $partOf = [];
+
     /**
      * @param  array<string, mixed>  $input  The editor's input for ItemLibrary::normalize().
      */
@@ -38,7 +47,7 @@ final class ItemImportEntry
     ) {}
 
     /**
-     * @return array{row: int, name: string, code: ?string, status: 'new'|'update'|'skip'|'error', reasons: list<string>, specs: int, subs: int}
+     * @return array{row: int, name: string, code: ?string, status: 'new'|'update'|'skip'|'error', reasons: list<string>, specs: int, subs: int, part_of: list<string>, only_links: bool}
      */
     public function toArray(): array
     {
@@ -50,6 +59,8 @@ final class ItemImportEntry
             'reasons' => $this->reasons,
             'specs' => $this->specCount,
             'subs' => count($this->subs),
+            'part_of' => array_values(array_unique($this->partOf)),
+            'only_links' => $this->onlyLinks,
         ];
     }
 }

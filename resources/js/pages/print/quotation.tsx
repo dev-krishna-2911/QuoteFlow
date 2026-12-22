@@ -84,6 +84,7 @@ export default function PrintQuotation({
         items: QuotationItem[];
         groups?: QuotationGroupInfo[];
         hide_images?: boolean;
+        gst_split?: 'intra' | 'inter' | null;
         layout?: QuotationLayoutDesign;
         additional_charges: QuotationCharge[];
     };

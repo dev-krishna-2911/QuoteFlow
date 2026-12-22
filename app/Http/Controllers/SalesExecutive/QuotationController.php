@@ -39,6 +39,7 @@ use App\Models\QuotationLink;
 use App\Models\User;
 use App\Support\Feature;
 use App\Support\HandEdits;
+use App\Support\IndianStates;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -212,6 +213,7 @@ class QuotationController extends Controller
                 'points' => $this->requirements->points($department, $lead->requirement),
             ] : null,
             'from' => $this->previewFrom($user, $department),
+            'states' => IndianStates::options(),
             'department' => $this->departmentPayload($department),
             'company' => app(CompanyProfile::class)->get($department),
             'customers' => $this->customerOptions($department),
@@ -399,6 +401,12 @@ class QuotationController extends Controller
             $this->syncLines($quotation, $department, $calculation, $grouping);
             $this->attachLead($quotation, $leadPlan);
 
+            // A new quotation splits the GST by the two states, unless the
+            // form chose (CGST + SGST, IGST or one Tax line) itself.
+            if (! $request->exists('gst_split')) {
+                $quotation->forceFill(['gst_split' => $quotation->autoGstSplit(app(CompanyProfile::class)->get($department))])->save();
+            }
+
             if ($request->boolean('generate_link')) {
                 $this->assertLinkGenerationAllowed($request, $quotation->refresh());
                 $token = $this->createSecureLink($quotation, $user, $request);
@@ -491,6 +499,7 @@ class QuotationController extends Controller
         $quotation->load(['items', 'additionalCharges', 'customer', 'assignedExecutive:id,name,email']);
 
         return Inertia::render('sales-executive/quotations/edit', [
+            'states' => IndianStates::options(),
             'quotation' => $this->quotationPayload($quotation, false, false, $this->context->user($request)),
             'department' => $this->departmentPayload($department),
             'company' => app(CompanyProfile::class)->get($department),
@@ -872,7 +881,7 @@ class QuotationController extends Controller
         $wasApproved = $quotation->status === Quotation::STATUS_APPROVED;
         $customer = $quotation->customer_contact_person ?: $quotation->customer_name;
 
-        $email = DB::transaction(function () use ($request, $quotation, $user, $validated, $wasApproved, $customer): QuotationEmail {
+        $email = DB::transaction(function () use ($request, $quotation, $user, $department, $validated, $wasApproved, $customer): QuotationEmail {
             $link = $validated['attachment'] === QuotationEmail::ATTACH_LINK
                 ? $this->createSecureLink($quotation, $user, $request)
                 : null;
@@ -889,7 +898,7 @@ class QuotationController extends Controller
                 trim($validated['message']),
                 $validated['attachment'],
                 $link,
-                app(CompanyProfile::class)->get()['name'],
+                app(CompanyProfile::class)->get($department)['name'],
             );
         });
 
@@ -1169,6 +1178,7 @@ class QuotationController extends Controller
                 'warranty_terms' => $quotation->warranty_terms,
                 'annexure' => $quotation->annexure,
                 'hide_images' => $quotation->hide_images,
+                'gst_split' => $quotation->gst_split,
                 'show_comparison' => $quotation->show_comparison,
                 'layout_id' => $quotation->layout_id,
                 'layout_snapshot' => $quotation->layout_snapshot,
@@ -1455,7 +1465,7 @@ class QuotationController extends Controller
      * @return array{
      *     title:string, customer_id:int, assigned_to:int, currency:string,
      *     issue_date:string, valid_until:?string, notes:?string, terms:?string,
-     *     payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string
+     *     payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, gst_split:?string, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string
      * }
      */
     private function validatePayload(Request $request, Department $department): array
@@ -1500,6 +1510,7 @@ class QuotationController extends Controller
             'annexure' => ['sometimes', 'nullable', 'array', 'max:'.Quotation::MAX_ANNEXURE_PAGES],
             'annexure.*' => ['integer'],
             'hide_images' => ['sometimes', 'boolean'],
+            'gst_split' => ['sometimes', 'nullable', 'in:'.Quotation::GST_INTRA.','.Quotation::GST_INTER],
             'show_comparison' => ['sometimes', 'boolean'],
             'signature_on' => ['sometimes', 'boolean'],
             'requirement_text' => ['nullable', 'string', 'max:'.RequirementReader::MAX_TEXT],
@@ -1539,6 +1550,7 @@ class QuotationController extends Controller
             // Left as it is when a request does not send it.
             ...($request->has('annexure') ? ['annexure' => Annexure::ownPages($validated['annexure'] ?? [], $department->id) ?: null] : []),
             'hide_images' => (bool) ($validated['hide_images'] ?? false),
+            'gst_split' => isset($validated['gst_split']) ? (string) $validated['gst_split'] : null,
             'show_comparison' => (bool) ($validated['show_comparison'] ?? false),
             'signature_on' => (bool) ($validated['signature_on'] ?? true),
             'requirement_text' => ($requirement = trim((string) ($validated['requirement_text'] ?? ''))) === '' ? null : $requirement,
@@ -1650,7 +1662,7 @@ class QuotationController extends Controller
      * Validates the form and recomputes every amount on the server.
      *
      * @return array{
-     *     0: array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string},
+     *     0: array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, gst_split:?string, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string},
      *     1: array<string, mixed>,
      *     2: User,
      *     3: array{lines: list<array<string, mixed>>, charges: list<array<string, mixed>>, subtotal: float, discount_total: float, additional_charges_total: float, additional_tax_total: float, tax_total: float, total: float},
@@ -1705,7 +1717,7 @@ class QuotationController extends Controller
      * The quotation columns the form controls: customer (with its snapshot),
      * assignee, dates, terms and the server-computed totals.
      *
-     * @param  array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string}  $data
+     * @param  array{title:string, customer_id:int, assigned_to:int, currency:string, issue_date:string, valid_until:?string, notes:?string, terms:?string, payment_terms:?string, delivery_terms:?string, warranty_terms:?string, annexure?:list<int>|null, hide_images:bool, gst_split:?string, show_comparison:bool, signature_on:bool, requirement_text:?string, requirement_source:?string}  $data
      * @param  array<string, mixed>  $customer  customer_id and the customer_* snapshot
      * @param  array{subtotal: float, discount_total: float, additional_charges_total: float, additional_tax_total: float, tax_total: float, total: float}  $calculation
      * @return array<string, mixed>
@@ -1732,6 +1744,7 @@ class QuotationController extends Controller
             'warranty_terms' => $data['warranty_terms'],
             ...(array_key_exists('annexure', $data) ? ['annexure' => $data['annexure']] : []),
             'hide_images' => $data['hide_images'],
+            'gst_split' => $data['gst_split'],
             'show_comparison' => $data['show_comparison'],
             'signature_on' => $data['signature_on'],
             'requirement_text' => $data['requirement_text'],
@@ -1771,7 +1784,7 @@ class QuotationController extends Controller
         $logo = $draft->logoImageId();
 
         return [
-            ...$draft->fromDetails(app(CompanyProfile::class)->get()),
+            ...$draft->fromDetails(app(CompanyProfile::class)->get($department)),
             ...$this->fromFallbacks($draft, $user, $department),
             'logo_url' => $logo === null ? null : route('sales-executive.quotation-images.show', $logo),
             'signature_url' => null,
@@ -1789,7 +1802,7 @@ class QuotationController extends Controller
      */
     private function fromFallbacks(Quotation $quotation, ?User $user, ?Department $department): array
     {
-        $company = app(CompanyProfile::class)->get();
+        $company = app(CompanyProfile::class)->get($department ?? $quotation->department);
         $editable = $quotation->fromEditable();
         $profile = $user !== null && $department !== null
             ? (new Quotation(['profile_snapshot' => $this->profileSnapshot($user, $department)]))->fromEditable()
@@ -1861,6 +1874,7 @@ class QuotationController extends Controller
             'from_details.company_name' => ['nullable', 'string', 'max:160'],
             'from_details.company_address' => ['nullable', 'string', 'max:500'],
             'from_details.company_gst' => ['nullable', 'string', 'max:30'],
+            'from_details.company_state' => ['nullable', Rule::in(IndianStates::codes())],
             'from_details.industry' => ['nullable', 'string', 'max:80'],
         ]);
 
@@ -1883,7 +1897,15 @@ class QuotationController extends Controller
      */
     private function profileSnapshot(User $user, Department $department): ?array
     {
-        return SalesProfileController::resolve($user, $department, app(CompanyProfile::class))->snapshot();
+        $snapshot = SalesProfileController::resolve($user, $department, app(CompanyProfile::class))->snapshot();
+
+        // The company's GST state is copied too (the employee's own, else the
+        // department's), so a later change never alters this quotation.
+        $state = IndianStates::code($snapshot['company_state'] ?? null)
+            ?? IndianStates::codeFromGstin($snapshot['company_gst'] ?? null)
+            ?? IndianStates::code(app(CompanyProfile::class)->get($department)['state']);
+
+        return $state === null ? $snapshot : [...($snapshot ?? []), 'company_state' => $state];
     }
 
     /**
@@ -2006,7 +2028,7 @@ class QuotationController extends Controller
             'billing_address' => $value('billing_address'),
             'tax_number' => $value('tax_number'),
             'country' => $value('country'),
-            'state' => $value('state'),
+            'state' => IndianStates::isIndia($value('country')) ? IndianStates::normalize($value('state')) : $value('state'),
             'city' => $value('city'),
             'postal_code' => $value('postal_code'),
         ];
@@ -2687,6 +2709,7 @@ class QuotationController extends Controller
             'annexure' => $quotation->annexure ?? [],
             'annexure_urls' => array_map($imageUrl, $quotation->annexure ?? []),
             'hide_images' => $quotation->hide_images,
+            'gst_split' => $quotation->gst_split,
             'show_comparison' => $quotation->show_comparison,
             'signature_on' => $quotation->signature_on,
             'requirement_text' => $quotation->requirement_text,
@@ -2698,7 +2721,7 @@ class QuotationController extends Controller
             ] : null,
             'lead' => $quotation->lead instanceof Lead ? $this->leadSummary($quotation->lead) : null,
             'from' => [
-                ...$quotation->fromDetails(app(CompanyProfile::class)->get()),
+                ...$quotation->fromDetails(app(CompanyProfile::class)->get($quotation->department)),
                 ...$this->fromFallbacks($quotation, $viewer, $quotation->department),
                 'signature_url' => ($signature = $quotation->signatureImageId()) === null ? null : $imageUrl($signature),
                 'logo_url' => ($logo = $quotation->logoImageId()) === null ? null : $imageUrl($logo),

@@ -42,7 +42,7 @@ class QuotationMail extends Mailable
             view: 'mail.quotation',
             text: 'mail.quotation-text',
             with: [
-                'company' => app(CompanyProfile::class)->get(),
+                'company' => app(CompanyProfile::class)->get($quotation->department),
                 'heading' => $this->email->subject,
                 'body' => (string) $this->email->message,
                 'number' => $quotation->quotation_number,

@@ -9,6 +9,7 @@ import {
     type QuotationLayoutChoices,
     type QuotationStartLead,
 } from '@/components/sales-executive/quotation-form';
+import type { StateOption } from '@/lib/gst';
 import type { QuotationLayoutDesign } from '@/lib/quotation-layout';
 import {
     lineFromItem,
@@ -18,6 +19,7 @@ import {
 export default function CreateQuotation({
     department,
     from,
+    states,
     customers,
     products,
     executives,
@@ -62,6 +64,7 @@ export default function CreateQuotation({
     layouts: QuotationLayoutChoices;
     builtInLayout: QuotationLayoutDesign;
     from: QuotationFormFrom;
+    states: StateOption[];
     abilities: {
         createCustomer: boolean;
         generateLink: boolean;
@@ -97,6 +100,7 @@ export default function CreateQuotation({
                     canSaveDefaultTerms={abilities.saveDefaultTerms ?? false}
                     canSaveToItems={abilities.saveToItems ?? false}
                     from={from}
+                    states={states}
                     layouts={layouts}
                     builtInLayout={builtInLayout}
                     apiIntegrationEnabled={apiIntegrationEnabled}

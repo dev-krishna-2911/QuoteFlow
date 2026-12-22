@@ -15,6 +15,7 @@ import {
     type QuotationProduct,
     type QuotationLayoutChoices,
 } from '@/components/sales-executive/quotation-form';
+import type { StateOption } from '@/lib/gst';
 import type { QuotationLayoutDesign } from '@/lib/quotation-layout';
 import type { RequirementLead } from '@/components/sales-executive/requirement-panel';
 import type {
@@ -46,7 +47,9 @@ export default function EditQuotation({
     layouts,
     builtInLayout,
     requirement,
+    states = [],
 }: {
+    states?: StateOption[];
     /** The saved customer requirement and its points (P3.12). */
     requirement?: QuotationRequirement;
     quotation: {
@@ -90,6 +93,7 @@ export default function EditQuotation({
             image_url?: string | null;
         }[];
         hide_images?: boolean;
+        gst_split?: 'intra' | 'inter' | null;
         show_comparison?: boolean;
         signature_on?: boolean;
         requirement_text?: string | null;
@@ -139,6 +143,7 @@ export default function EditQuotation({
             <div className="flex flex-col gap-6">
                 <QuotationForm
                     mode="edit"
+                    states={states}
                     heading={{
                         title: `Edit ${quotation.number}${quotation.revision ? ` · Rev ${quotation.revision}` : ''}`,
                         description: `${department.name} - draft quotations only`,
@@ -251,6 +256,7 @@ export default function EditQuotation({
                             image_url: group.image_url ?? null,
                         })),
                         hide_images: quotation.hide_images ?? false,
+                        gst_split: quotation.gst_split ?? null,
                         signature_on: quotation.signature_on ?? true,
                         requirement_text: quotation.requirement_text ?? '',
                         requirement_source: quotation.requirement_source ?? '',

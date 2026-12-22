@@ -6,7 +6,10 @@
     @php($layout = $quotation->layoutDesign())
     @php($accent = $layout['accent_color'])
     @php($columns = $layout['columns'])
-    @php($colspan = count($columns))
+    {{-- GST shown split: CGST and SGST get a column each (IGST one), rate over amount. --}}
+    @php($gstIntra = $quotation->gst_split === \App\Models\Quotation::GST_INTRA)
+    @php($gstSplit = $quotation->gst_split !== null)
+    @php($colspan = count($columns) + ($gstIntra && in_array('tax', $columns, true) ? 1 : 0))
     @php($descriptionColumn = in_array('description', $columns, true))
     {{-- Items-library lines: main rows, chosen extras (1.1), included supply and specs. --}}
     @php($arranged = $quotation->arrangedLines())
@@ -42,6 +45,11 @@
         .meta { margin-top: 14px; width: 100%; }
         .meta td { padding: 4px 0; vertical-align: top; }
         .label { color: #64748b; font-size: 9px; text-transform: uppercase; letter-spacing: 1px; }
+        /* Quotation details beside the customer: right-aligned, each label next to its value. */
+        table.details { width: 100%; border-collapse: collapse; }
+        table.details td { padding: 3px 0; vertical-align: top; text-align: right; }
+        table.details td.label { width: 42%; padding: 5px 12px 3px 0; white-space: nowrap; }
+        table.details td.value { color: #0f172a; }
         .panel { background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; }
         table.items { width: 100%; border-collapse: collapse; margin-top: 18px; }
         table.items th { background: {{ $accent }}; color: #ffffff; font-size: 9px; text-transform: uppercase; letter-spacing: .6px; padding: 7px 6px; text-align: left; }
@@ -82,7 +90,12 @@
             footer { bottom: -{{ max(4, $own['margins']['bottom'] - 6) }}mm; }
         @endif
         .nowrap { white-space: nowrap; }
-        img.thumb { float: left; max-width: 48px; max-height: 48px; margin: 0 8px 2px 0; border: 1px solid #e2e8f0; }
+        table.items tr.gst-total td { font-weight: bold; background: #f1f5f9; border-top: 1px solid #cbd5e1; }
+        /* Picture beside the name in its own cell: a float here makes dompdf push the other cells' second lines below it. */
+        img.thumb { max-width: 48px; max-height: 48px; border: 1px solid #e2e8f0; }
+        table.items table.thumb-wrap { width: 100%; border-collapse: collapse; }
+        table.items table.thumb-wrap td { border: 0; padding: 0; vertical-align: top; }
+        table.items table.thumb-wrap td.thumb-cell { width: 56px; }
         img.group-thumb { max-width: 22px; max-height: 22px; margin-right: 6px; vertical-align: middle; }
         img.signature { max-width: 160px; max-height: 60px; display: block; margin: 0 0 4px auto; }
         .signatures { width: 100%; margin-top: 40px; border-collapse: collapse; page-break-inside: avoid; }
@@ -106,7 +119,7 @@
     <header>
         <table class="row">
             <tr>
-                <td>
+                <td style="width: 65%;">
                     @if ($sectionOn && $showCompany)
                     @php($ownLogo = $quotation->logoImageId())
                     @php($logoUri = ($ownLogo ? app(\App\Actions\SalesExecutive\QuotationImageStore::class)->dataUri(\App\Models\QuotationImage::query()->where('department_id', $quotation->department_id)->find($ownLogo)) : null)
@@ -127,7 +140,7 @@
                     <div class="muted">{{ $department?->name }}@if ($department?->code) ({{ $department->code }})@endif</div>
                     @endif
                 </td>
-                <td class="right">
+                <td class="right" style="width: 35%;">
                     <h1>{{ $hand->text('heading', $layout['heading']) }}</h1>
                     <div>{{ $quotation->quotation_number }}</div>
                     <div class="muted">{{ \App\Models\Quotation::label($quotation->status) }}</div>
@@ -172,23 +185,23 @@
                 </div>
                 @endif
             </td>
-            <td width="50%" class="right">
-                <table class="meta" style="margin-top:0">
-                    <tr><td class="label">Quotation title</td><td>{{ $hand->text('meta.title', $quotation->title ?: '—') }}</td></tr>
-                    <tr><td class="label">Issue date</td><td>{{ $hand->text('meta.issue', $quotation->issue_date?->format('M d, Y')) }}</td></tr>
+            <td width="50%" class="right" style="padding-left: 18px;">
+                <table class="details">
+                    <tr><td class="label">Quotation title</td><td class="value">{{ $hand->text('meta.title', $quotation->title ?: '—') }}</td></tr>
+                    <tr><td class="label">Issue date</td><td class="value">{{ $hand->text('meta.issue', $quotation->issue_date?->format('M d, Y')) }}</td></tr>
                     @php($validityDays = $quotation->validityDays())
                     @if ($hand->has('meta.valid'))
-                        <tr><td class="label">Valid until</td><td>{{ $hand->text('meta.valid', null) }}</td></tr>
+                        <tr><td class="label">Valid until</td><td class="value">{{ $hand->text('meta.valid', null) }}</td></tr>
                     @else
-                        <tr><td class="label">Valid until</td><td>{{ $quotation->valid_until?->format('M d, Y') ?? '—' }}@if ($validityDays !== null) ({{ $validityDays }} {{ $validityDays === 1 ? 'day' : 'days' }})@endif</td></tr>
+                        <tr><td class="label">Valid until</td><td class="value">{{ $quotation->valid_until?->format('M d, Y') ?? '—' }}@if ($validityDays !== null) ({{ $validityDays }} {{ $validityDays === 1 ? 'day' : 'days' }})@endif</td></tr>
                     @endif
                     @if ($hand->has('meta.exec'))
-                        <tr><td class="label">Sales executive</td><td>{{ $hand->text('meta.exec', null) }}</td></tr>
+                        <tr><td class="label">Sales executive</td><td class="value">{{ $hand->text('meta.exec', null) }}</td></tr>
                     @else
-                        <tr><td class="label">Sales executive</td><td>{{ $from['name'] !== '' ? $from['name'] : '—' }}@if ($from['designation'] !== '')<div class="muted">{{ $from['designation'] }}</div>@endif</td></tr>
+                        <tr><td class="label">Sales executive</td><td class="value">{{ $from['name'] !== '' ? $from['name'] : '—' }}@if ($from['designation'] !== '')<div class="muted">{{ $from['designation'] }}</div>@endif</td></tr>
                     @endif
                     @if ($from['phone'] !== '' || $from['email'] !== '')
-                        <tr><td class="label">Contact</td><td>{{ $hand->text('meta.contact', collect([$from['phone'], $from['email']])->filter()->implode(' · ')) }}</td></tr>
+                        <tr><td class="label">Contact</td><td class="value">{{ $hand->text('meta.contact', collect([$from['phone'], $from['email']])->filter()->implode(' · ')) }}</td></tr>
                     @endif
                 </table>
             </td>
@@ -207,7 +220,9 @@
                     @case('qty')<th class="num">Qty</th>@break
                     @case('unit_price')<th class="num">Unit price</th>@break
                     @case('discount')<th class="num">Disc.</th>@break
-                    @case('tax')<th class="num">Tax</th>@break
+                    @case('tax')
+                        @if ($gstIntra)<th class="num">CGST</th><th class="num">SGST</th>@elseif ($gstSplit)<th class="num">IGST</th>@else<th class="num">{{ $quotation->gstHeading() }}</th>@endif
+                        @break
                     @case('amount')<th class="num">Line total</th>@break
                 @endswitch
             @endforeach
@@ -234,7 +249,7 @@
                         @case('item')
                             <td @class(['in-group' => $item->group_id !== null, 'sub-line' => $row['sub'] !== null])>
                                 @if ($itemImage)
-                                    <img class="thumb" src="{{ $itemImage }}" alt="">
+                                    <table class="thumb-wrap"><tr><td class="thumb-cell"><img class="thumb" src="{{ $itemImage }}" alt=""></td><td>
                                 @endif
                                 @if ($row['sub'] !== null)<span class="sub-number">{{ $row['sub'] }}</span>@endif
                                 <strong>{{ $hand->text($rowKey.'.name', $item->name) }}</strong>
@@ -254,13 +269,28 @@
                                 @if ($options['included'] && $row['included'] !== [])
                                     <div class="key-specs"><strong>Included:</strong> {{ collect($row['included'])->map(fn ($sub) => $sub->name.' ('.$sub->quantity.($sub->unit ? ' '.$sub->unit : '').')')->implode(', ') }}</div>
                                 @endif
+                                @if ($itemImage)
+                                    </td></tr></table>
+                                @endif
                             </td>
                             @break
                         @case('description')<td class="spec">{{ $hand->text($rowKey.'.desc', $item->description) }}</td>@break
-                        @case('qty')<td class="num">{{ $hand->text($rowKey.'.qty', trim($item->quantity.' '.$item->unit)) }}</td>@break
+                        @case('qty')<td class="num nowrap">{{ $hand->text($rowKey.'.qty', trim($item->quantity.' '.$item->unit)) }}</td>@break
                         @case('unit_price')<td class="num nowrap">{{ $hand->text($rowKey.'.price', number_format((float) $item->unit_price, 2)) }}</td>@break
-                        @case('discount')<td class="num">{{ $hand->text($rowKey.'.disc', number_format((float) $item->discount_percent, 2).'%') }}</td>@break
-                        @case('tax')<td class="num">{{ $hand->text($rowKey.'.tax', number_format((float) $item->tax_rate, 2).'%') }}</td>@break
+                        @case('discount')<td class="num nowrap">{{ $hand->text($rowKey.'.disc', number_format((float) $item->discount_percent, 2).'%') }}</td>@break
+                        @case('tax')
+                            @if ($gstSplit)
+                                @php($lineSplit = \App\Models\Quotation::splitTax((float) $item->line_tax))
+                                @if ($gstIntra)
+                                    <td class="num nowrap">{{ $hand->text($rowKey.'.cgst', number_format((float) $item->tax_rate / 2, 2).'%') }}<div class="muted">{{ number_format($lineSplit[0], 2) }}</div></td>
+                                    <td class="num nowrap">{{ $hand->text($rowKey.'.sgst', number_format((float) $item->tax_rate / 2, 2).'%') }}<div class="muted">{{ number_format($lineSplit[1], 2) }}</div></td>
+                                @else
+                                    <td class="num nowrap">{{ $hand->text($rowKey.'.tax', number_format((float) $item->tax_rate, 2).'%') }}<div class="muted">{{ number_format((float) $item->line_tax, 2) }}</div></td>
+                                @endif
+                            @else
+                                <td class="num nowrap">{{ $hand->text($rowKey.'.tax', $quotation->gstRateText((float) $item->tax_rate)) }}</td>
+                            @endif
+                            @break
                         @case('amount')<td class="num nowrap">{{ $hand->text($rowKey.'.amount', number_format((float) $item->line_total, 2)) }}</td>@break
                     @endswitch
                 @endforeach
@@ -271,6 +301,7 @@
                 <tr>
                     @foreach ($columns as $column)
                         <td @class(['num' => ! in_array($column, ['item', 'description'], true)])>{{ $hand->text('a.'.$rowKey.'.'.$added.'.'.$handCol[$column], '') }}</td>
+                        @if ($column === 'tax' && $gstIntra)<td class="num"></td>@endif
                     @endforeach
                 </tr>
             @endfor
@@ -298,7 +329,7 @@
                     @foreach ($entry['extras'] as $extra)
                         <tr>
                             <td><strong>{{ $extra->name }}</strong><div class="spec">For item {{ $entry['number'] }}, {{ $entry['main']->name }}</div></td>
-                            <td class="num">{{ $extra->quantity }} {{ $extra->unit }}</td>
+                            <td class="num nowrap">{{ $extra->quantity }} {{ $extra->unit }}</td>
                             <td class="num nowrap">{{ number_format((float) $extra->unit_price, 2) }}</td>
                             <td class="num">+ {{ number_format((float) $extra->tax_rate, 2) }}% tax</td>
                         </tr>
@@ -324,9 +355,56 @@
         @if ((float) $quotation->additional_tax_total > 0)
             <tr><td>Additional charges tax</td><td class="num">{{ $hand->text('t.chargetax', number_format((float) $quotation->additional_tax_total, 2)) }}</td></tr>
         @endif
-        <tr><td>Tax</td><td class="num">{{ $hand->text('t.tax', number_format((float) $quotation->tax_total, 2)) }}</td></tr>
+        @forelse ($quotation->gstLines() as $gst)
+            <tr><td>{{ $gst['label'] }}</td><td class="num">{{ $hand->text($gst['key'], number_format($gst['amount'], 2)) }}</td></tr>
+        @empty
+            <tr><td>Tax</td><td class="num">{{ $hand->text('t.tax', number_format((float) $quotation->tax_total, 2)) }}</td></tr>
+        @endforelse
         <tr class="grand"><td>Grand total</td><td class="num">{{ $hand->text('t.grand', number_format((float) $quotation->total, 2)) }}</td></tr>
     </table>
+
+    @php($gstSummary = $quotation->gstSummary())
+    @if ($gstSummary !== [])
+        <div class="section gst-summary">
+            <h2>GST summary</h2>
+            <table class="items" style="margin-top:4px">
+                <thead>
+                <tr>
+                    <th>GST rate</th>
+                    <th class="num">Taxable value</th>
+                    @if ($gstIntra)<th class="num">CGST</th><th class="num">SGST</th>@else<th class="num">IGST</th>@endif
+                    <th class="num">Total tax</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach ($gstSummary as $gstRow)
+                    <tr>
+                        <td class="nowrap">{{ number_format($gstRow['rate'], 2) }}%@if ($gstIntra) <span class="muted">({{ number_format($gstRow['rate'] / 2, 2) }}% + {{ number_format($gstRow['rate'] / 2, 2) }}%)</span>@endif</td>
+                        <td class="num nowrap">{{ number_format($gstRow['taxable'], 2) }}</td>
+                        @if ($gstIntra)
+                            <td class="num nowrap">{{ number_format($gstRow['cgst'], 2) }}</td>
+                            <td class="num nowrap">{{ number_format($gstRow['sgst'], 2) }}</td>
+                        @else
+                            <td class="num nowrap">{{ number_format($gstRow['tax'], 2) }}</td>
+                        @endif
+                        <td class="num nowrap">{{ number_format($gstRow['tax'], 2) }}</td>
+                    </tr>
+                @endforeach
+                <tr class="gst-total">
+                    <td>Total</td>
+                    <td class="num nowrap">{{ number_format(array_sum(array_column($gstSummary, 'taxable')), 2) }}</td>
+                    @if ($gstIntra)
+                        <td class="num nowrap">{{ number_format(array_sum(array_column($gstSummary, 'cgst')), 2) }}</td>
+                        <td class="num nowrap">{{ number_format(array_sum(array_column($gstSummary, 'sgst')), 2) }}</td>
+                    @else
+                        <td class="num nowrap">{{ number_format(array_sum(array_column($gstSummary, 'tax')), 2) }}</td>
+                    @endif
+                    <td class="num nowrap">{{ number_format(array_sum(array_column($gstSummary, 'tax')), 2) }}</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    @endif
 
     @if ($quotation->additionalCharges->isNotEmpty())
         <div class="section">

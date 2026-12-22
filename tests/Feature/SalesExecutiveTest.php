@@ -5429,3 +5429,245 @@ test('the hidden render command builds a queued pdf', function () {
     expect($exports->find($export)['status'] ?? null)->toBe(QuotationPdfExports::READY)
         ->and(Storage::disk('local')->files('pdf-exports'))->toHaveCount(1);
 });
+
+test('the gst can be shown as cgst and sgst or igst without changing the amounts', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $customer = seCustomer($department);
+
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'customer_id' => $customer->id,
+        'issue_date' => now()->toDateString(),
+        'gst_split' => Quotation::GST_INTRA,
+        'items' => [seCustomLine(['name' => 'Website', 'quantity' => 1, 'unit_price' => '100.05', 'tax_rate' => '18'])],
+    ])->assertSessionHasNoErrors();
+
+    $quotation = Quotation::query()->with('items')->sole();
+    expect($quotation->gst_split)->toBe('intra')
+        ->and((float) $quotation->tax_total)->toBe(18.01)
+        ->and((float) $quotation->total)->toBe(118.06);
+
+    // Half each, the odd paisa on SGST: they add up to the tax exactly.
+    $lines = collect($quotation->gstLines());
+    expect($lines->pluck('label')->all())->toBe(['CGST', 'SGST'])
+        ->and(round($lines->sum('amount'), 2))->toBe(18.01)
+        ->and($quotation->gstRateText(18))->toBe('9.00% + 9.00%');
+
+    $render = fn (): string => view('pdf.quotation', [
+        'quotation' => $quotation->fresh(['items']),
+        'company' => app(CompanyProfile::class)->get(),
+        'department' => $department,
+        'generatedAt' => now(),
+    ])->render();
+    // A column each for CGST and SGST (rate over amount), and a GST summary.
+    expect($render())->toContain('<th class="num">CGST</th><th class="num">SGST</th>')
+        ->toContain('GST summary')->toContain('9.00%')->toContain('>CGST<')->not->toContain('>IGST<')
+        ->and($quotation->gstSummary())->toBe([['rate' => 18.0, 'taxable' => 100.05, 'tax' => 18.01, 'cgst' => 9.01, 'sgst' => 9.0]]);
+
+    $this->actingAs($executive)->get(route('sales-executive.quotations.edit', $quotation))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('quotation.gst_split', 'intra'));
+
+    // Another state: IGST, same total.
+    $this->actingAs($executive)->put(route('sales-executive.quotations.update', $quotation), [
+        'customer_id' => $customer->id,
+        'issue_date' => now()->toDateString(),
+        'gst_split' => Quotation::GST_INTER,
+        'items' => [seCustomLine(['name' => 'Website', 'quantity' => 1, 'unit_price' => '100.05', 'tax_rate' => '18'])],
+    ])->assertSessionHasNoErrors();
+    $quotation->refresh();
+    expect($quotation->gst_split)->toBe('inter')
+        ->and((float) $quotation->total)->toBe(118.06)
+        ->and($quotation->gstLines())->toBe([['key' => 't.igst', 'label' => 'IGST', 'amount' => 18.01]])
+        ->and($render())->toContain('>IGST<')->toContain('GST summary')->not->toContain('>CGST<');
+
+    QuotationLink::create(['quotation_id' => $quotation->id, 'token' => hash('sha256', 'gst-link'), 'expires_at' => now()->addDays(15)]);
+    auth()->logout();
+    $this->get('/q/gst-link')->assertInertia(fn (AssertableInertia $page) => $page->where('quotation.gst_split', 'inter'));
+
+    // Switched off (or never set): one Tax line, as before.
+    $this->actingAs($executive)->put(route('sales-executive.quotations.update', $quotation), [
+        'customer_id' => $customer->id,
+        'issue_date' => now()->toDateString(),
+        'items' => [seCustomLine(['name' => 'Website', 'quantity' => 1, 'unit_price' => '100.05', 'tax_rate' => '18'])],
+    ])->assertSessionHasNoErrors();
+    expect($quotation->refresh()->gst_split)->toBeNull()
+        ->and($quotation->gstLines())->toBe([])
+        ->and($quotation->gstSummary())->toBe([])
+        ->and($render())->toContain('<td>Tax</td>')->not->toContain('CGST')->not->toContain('IGST')->not->toContain('GST summary');
+
+    // Only the two known values.
+    $this->actingAs($executive)->put(route('sales-executive.quotations.update', $quotation), [
+        'customer_id' => $customer->id,
+        'issue_date' => now()->toDateString(),
+        'gst_split' => 'vat',
+        'items' => [seCustomLine()],
+    ])->assertSessionHasErrors('gst_split');
+});
+
+test('a department admin sets the company details and the state follows the gst number', function () {
+    $department = seDepartment('Laser');
+    $admin = seExecutive($department, Role::DEPARTMENT_ADMIN);
+    $sales = seExecutive($department);
+    $other = seDepartment('Other');
+
+    $this->actingAs($admin)->get('/department-admin/company')->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page->component('department-admin/company')
+            ->where('company.company_state', '')
+            ->where('effectiveState', null)
+            ->has('states', 36));
+
+    // Left empty, the state comes from the GSTIN's first two digits.
+    $this->actingAs($admin)->put('/department-admin/company', [
+        'company_name' => ' Laser Works ',
+        'company_address' => 'Ahmedabad',
+        'company_gst' => '24abcde1234f1z5',
+        'company_state' => '',
+    ])->assertSessionHasNoErrors();
+    $department->refresh();
+    expect($department->company_name)->toBe('Laser Works')
+        ->and($department->company_gst)->toBe('24ABCDE1234F1Z5')
+        ->and($department->company_state)->toBe('24')
+        ->and(app(CompanyProfile::class)->get($department))->toMatchArray(['name' => 'Laser Works', 'state' => '24'])
+        ->and($other->refresh()->company_state)->toBeNull();
+
+    // A state that contradicts the GSTIN, a bad GSTIN, an unknown state.
+    $this->actingAs($admin)->put('/department-admin/company', ['company_gst' => '24ABCDE1234F1Z5', 'company_state' => '27'])
+        ->assertSessionHasErrors('company_state');
+    $this->actingAs($admin)->put('/department-admin/company', ['company_gst' => 'GST123'])->assertSessionHasErrors('company_gst');
+    $this->actingAs($admin)->put('/department-admin/company', ['company_state' => '99'])->assertSessionHasErrors('company_state');
+    expect($department->refresh()->company_state)->toBe('24');
+
+    // Only a department admin.
+    $this->actingAs($sales)->get('/department-admin/company')->assertForbidden();
+    $this->actingAs($sales)->put('/department-admin/company', ['company_state' => '27'])->assertForbidden();
+    expect($department->refresh()->company_state)->toBe('24');
+});
+
+test('a new quotation splits the gst by the company and customer states', function () {
+    $department = seDepartment('Laser');
+    $department->forceFill(['company_name' => 'Laser Works', 'company_state' => '24'])->save();
+    $executive = seExecutive($department);
+    $store = function (Customer $customer, array $extra = []) use ($executive): Quotation {
+        $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+            'customer_id' => $customer->id,
+            'issue_date' => now()->toDateString(),
+            'items' => [seCustomLine(['quantity' => 1, 'unit_price' => '100', 'tax_rate' => '18'])],
+            ...$extra,
+        ])->assertSessionHasNoErrors();
+
+        return Quotation::query()->latest('id')->firstOrFail();
+    };
+
+    // The state is saved by its standard name ("gj" → Gujarat).
+    $gujarat = seCustomer($department, 'Ahmedabad Buyer');
+    $gujarat->update(['state' => 'gj']);
+    expect($gujarat->refresh()->state)->toBe('Gujarat');
+
+    $mumbai = seCustomer($department, 'Mumbai Buyer');
+    $mumbai->update(['state' => 'Maharashtra']);
+    $dubai = seCustomer($department, 'Dubai Buyer');
+    $dubai->update(['state' => 'Dubai', 'country' => 'UAE']);
+    $byGstin = seCustomer($department, 'GSTIN Buyer');
+    $byGstin->update(['tax_number' => '24PQRSX9876K1Z2']);
+    $unknown = seCustomer($department, 'Unknown Buyer');
+
+    expect($dubai->refresh()->state)->toBe('Dubai')
+        ->and($store($gujarat)->gst_split)->toBe(Quotation::GST_INTRA)
+        ->and($store($mumbai)->gst_split)->toBe(Quotation::GST_INTER)
+        ->and($store($dubai)->gst_split)->toBe(Quotation::GST_INTER)
+        ->and($store($byGstin)->gst_split)->toBe(Quotation::GST_INTRA)
+        ->and($store($unknown)->gst_split)->toBeNull()
+        // The form's own choice (or one Tax line) wins.
+        ->and($store($gujarat, ['gst_split' => null])->gst_split)->toBeNull()
+        ->and($store($mumbai, ['gst_split' => Quotation::GST_INTRA])->gst_split)->toBe(Quotation::GST_INTRA);
+
+    // The company's state is copied onto the quotation: a later change
+    // does not alter it.
+    $first = Quotation::query()->oldest('id')->firstOrFail();
+    $department->forceFill(['company_state' => '27'])->save();
+    expect($first->refresh()->fromDetails(app(CompanyProfile::class)->get($department->refresh())))
+        ->toMatchArray(['company_state' => '24', 'company_state_name' => 'Gujarat'])
+        ->and($first->gst_split)->toBe(Quotation::GST_INTRA);
+
+    // The create page has what the form needs to do the same.
+    $this->actingAs($executive)->get(route('sales-executive.quotations.create'))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('from.company_state', '27')->has('states', 36));
+});
+
+test('a salesman profile state wins over the department and blank company fields inherit it', function () {
+    $department = seDepartment('Laser');
+    $department->forceFill(['company_name' => 'Laser Works', 'company_address' => 'Ahmedabad', 'company_state' => '24'])->save();
+    $executive = seExecutive($department);
+
+    $this->actingAs($executive)->get(route('sales-executive.quotation-profile'))
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('departmentCompany.company_name', 'Laser Works')
+            ->where('departmentCompany.company_state_name', 'Gujarat')
+            ->where('missing', fn ($missing) => ! collect($missing)->contains('Company name') && ! collect($missing)->contains('Company address')));
+
+    $this->actingAs($executive)->put(route('sales-executive.quotation-profile.update'), ['company_state' => '99'])
+        ->assertSessionHasErrors('company_state');
+    $this->actingAs($executive)->put(route('sales-executive.quotation-profile.update'), ['company_state' => '27'])
+        ->assertSessionHasNoErrors();
+
+    $mumbai = seCustomer($department, 'Mumbai Buyer');
+    $mumbai->update(['state' => 'Maharashtra']);
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'customer_id' => $mumbai->id,
+        'issue_date' => now()->toDateString(),
+        'items' => [seCustomLine(['quantity' => 1])],
+    ])->assertSessionHasNoErrors();
+
+    $quotation = Quotation::query()->sole();
+    expect($quotation->gst_split)->toBe(Quotation::GST_INTRA)
+        ->and($quotation->fromDetails(app(CompanyProfile::class)->get($department)))
+        ->toMatchArray(['company_name' => 'Laser Works', 'company_state' => '27']);
+});
+
+test('the logo is set on the quotation profile and empty means the department logo', function () {
+    $department = seDepartment('Laser');
+    $executive = seExecutive($department);
+    $colleague = seExecutive($department);
+    $own = QuotationImage::create(['department_id' => $department->id, 'uploaded_by' => $executive->id, 'path' => 'quotation-images/l.png', 'width' => 1, 'height' => 1, 'size' => 3]);
+    $theirs = QuotationImage::create(['department_id' => $department->id, 'uploaded_by' => $colleague->id, 'path' => 'quotation-images/t.png', 'width' => 1, 'height' => 1, 'size' => 3]);
+    $save = fn (mixed $logo) => $this->actingAs($executive)->put(route('sales-executive.quotation-profile.update'), ['display_name' => 'Sam', 'logo_image_id' => $logo]);
+
+    $save($theirs->id)->assertSessionHasErrors('logo_image_id');
+    $save($own->id)->assertSessionHasNoErrors();
+    $this->actingAs($executive)->get(route('sales-executive.quotation-profile'))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('profile.logo_image_id', $own->id)->has('departmentLogoUrl'));
+
+    $save('')->assertSessionHasNoErrors();
+    $this->actingAs($executive)->get(route('sales-executive.quotation-profile'))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('profile.logo_image_id', null)->where('profile.logo_url', null));
+});
+
+test('the gst summary adds up each line split and matches the totals', function () {
+    $department = seDepartment();
+    $executive = seExecutive($department);
+    $customer = seCustomer($department);
+
+    // Two lines at 18% whose halves each round up, and one at 5%.
+    $this->actingAs($executive)->post(route('sales-executive.quotations.store'), [
+        'customer_id' => $customer->id,
+        'issue_date' => now()->toDateString(),
+        'gst_split' => Quotation::GST_INTRA,
+        'items' => [
+            seCustomLine(['name' => 'A', 'quantity' => 1, 'unit_price' => '100.05', 'tax_rate' => '18']),
+            seCustomLine(['name' => 'B', 'quantity' => 1, 'unit_price' => '100.05', 'tax_rate' => '18']),
+            seCustomLine(['name' => 'C', 'quantity' => 1, 'unit_price' => '10', 'tax_rate' => '5']),
+        ],
+    ])->assertSessionHasNoErrors();
+
+    $quotation = Quotation::query()->with(['items', 'additionalCharges'])->sole();
+    $summary = $quotation->gstSummary();
+    expect(array_column($summary, 'rate'))->toBe([5.0, 18.0])
+        ->and($summary[1])->toMatchArray(['taxable' => 200.1, 'tax' => 36.02, 'cgst' => 18.02, 'sgst' => 18.0])
+        ->and($summary[0])->toMatchArray(['taxable' => 10.0, 'tax' => 0.5, 'cgst' => 0.25, 'sgst' => 0.25]);
+
+    // The totals show the same CGST and SGST as the summary, and add up to the tax.
+    $lines = collect($quotation->gstLines())->pluck('amount', 'label');
+    expect($lines['CGST'])->toBe(18.27)
+        ->and($lines['SGST'])->toBe(18.25)
+        ->and(round($lines->sum(), 2))->toBe(round((float) $quotation->tax_total, 2));
+});

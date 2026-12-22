@@ -85,6 +85,7 @@ export default function PublicQuotation({
         items: PublicItem[];
         groups?: QuotationGroupInfo[];
         hide_images?: boolean;
+        gst_split?: 'intra' | 'inter' | null;
         layout?: QuotationLayoutDesign;
         additional_charges: PublicCharge[];
     };

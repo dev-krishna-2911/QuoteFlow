@@ -37,6 +37,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
+import { gstSplitText } from '@/lib/gst';
 import { cn } from '@/lib/utils';
 
 type ItemRow = {
@@ -781,6 +782,12 @@ function ItemTableRow({
                         per {item.unit}
                     </span>
                 )}
+                <span
+                    className="block text-xs font-normal text-slate-500"
+                    title="Same state: CGST + SGST. Another state: IGST. Chosen on the quotation."
+                >
+                    {gstSplitText(item.tax_rate)}
+                </span>
             </td>
             {(manage || quote) && (
                 <td className="py-3 text-right">

@@ -1,8 +1,7 @@
-import { Head } from '@inertiajs/react';
+import { Head, Link } from '@inertiajs/react';
 import { useState } from 'react';
 import { ChangePasswordCard } from '@/components/department-admin/change-password-card';
 import { PermissionToggles } from '@/components/department-admin/permission-toggles';
-import { QuotationLogoCard } from '@/components/department-admin/quotation-logo-card';
 import Heading from '@/components/heading';
 import {
     Card,
@@ -26,13 +25,11 @@ export default function DepartmentAdminSettings({
     features,
     employees,
     passwordRules,
-    logo,
 }: {
     department: Dept;
     features: { label: string; description: string; enabled: boolean }[];
     employees: { id: number; name: string; email: string }[];
     passwordRules: string;
-    logo: { url: string | null; own: boolean };
 }) {
     const [selected, setSelected] = useState(employees[0]?.id ?? null);
 
@@ -42,9 +39,19 @@ export default function DepartmentAdminSettings({
             <div className="flex h-full flex-1 flex-col gap-6 rounded-xl p-4">
                 <Heading
                     title="Department settings"
-                    description={`Your password, quotation logo and the permissions of ${department.name} employees.`}
+                    description={`Your password and the permissions of ${department.name} employees.`}
                 />
-                <QuotationLogoCard logo={logo} />
+                <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+                    The quotation logo, company name, GST number and state are
+                    on{' '}
+                    <Link
+                        href="/department-admin/company"
+                        className="font-medium text-blue-700 hover:underline"
+                    >
+                        Company details
+                    </Link>
+                    .
+                </p>
                 <Card className="rounded-2xl border-slate-200 shadow-sm">
                     <CardHeader>
                         <CardTitle className="text-base text-slate-900">

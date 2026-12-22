@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import {
     BarChart3,
+    Building2,
     ClipboardList,
     History,
     LayoutDashboard,
@@ -44,6 +45,11 @@ export const departmentAdminNavigation: DepartmentAdminNavItem[] = [
         title: 'Integrations',
         href: '/department-admin/integrations',
         icon: Plug,
+    },
+    {
+        title: 'Company details',
+        href: '/department-admin/company',
+        icon: Building2,
     },
     { title: 'Settings', href: '/department-admin/settings', icon: Settings },
 ];

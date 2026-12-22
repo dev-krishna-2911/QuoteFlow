@@ -11,6 +11,7 @@ use App\Models\Customer;
 use App\Models\Department;
 use App\Models\User;
 use App\Support\Feature;
+use App\Support\IndianStates;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -72,6 +73,7 @@ class CustomerController extends Controller
 
         return Inertia::render('sales-executive/customers/index', [
             'department' => $this->departmentPayload($department),
+            'states' => IndianStates::options(),
             'customers' => [
                 'data' => collect($paginator->items())->map(fn (Customer $customer): array => $this->row($customer))->all(),
                 'current_page' => $paginator->currentPage(),

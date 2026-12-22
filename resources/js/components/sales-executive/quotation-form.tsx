@@ -140,6 +140,17 @@ import {
 } from '@/lib/quotation-terms';
 import { formatDate, formatDateTime } from '@/lib/format';
 import {
+    autoGstSplit,
+    gstHint,
+    gstinStateCode,
+    type GstSplit,
+    type StateOption,
+} from '@/lib/gst';
+import {
+    STATE_LIST_ID,
+    StateSuggestions,
+} from '@/components/sales-executive/state-suggestions';
+import {
     downloadQuotationPdf,
     isPdfBusy,
     PdfButtonContent,
@@ -254,6 +265,8 @@ export type QuotationFormValues = {
     groups?: QuotationFormGroup[];
     /** Hide every picture on the quotation without deleting any. */
     hide_images?: boolean;
+    /** Show the tax as CGST + SGST ('intra') or IGST ('inter'); null = one "Tax" line. */
+    gst_split?: GstSplit;
     /** Compare item lines of one category side by side (A12). */
     show_comparison?: boolean;
     /** Print the profile's signature picture (P3.11). */
@@ -296,6 +309,8 @@ export type QuotationFormFrom = Omit<QuotationDocumentFrom, 'signature_url'> & {
     edited_here?: boolean;
     /** What prints when a field is left blank. */
     fallback?: { name: string; company_name: string; company_address: string };
+    /** GST state code of the company ("24"), for CGST + SGST or IGST. */
+    company_state?: string;
 };
 
 export type QuotationLayoutChoices = {
@@ -447,6 +462,7 @@ const emptyCharge = (): QuotationFormCharge => ({
 });
 
 export function QuotationForm({
+    mode,
     quotationId,
     customers,
     products,
@@ -473,6 +489,7 @@ export function QuotationForm({
     startLead = null,
     leadInfo = null,
     canSaveLead = false,
+    states = [],
 }: {
     /** Kept for the pages; saving goes to the draft once one exists (see savedIdRef). */
     mode: 'create' | 'edit';
@@ -530,6 +547,8 @@ export function QuotationForm({
     leadInfo?: RequirementLead | null;
     /** "Also save it as a lead" (leads.manage). */
     canSaveLead?: boolean;
+    /** Indian states with GST codes, for the automatic GST split. */
+    states?: StateOption[];
 }) {
     const [customerDialog, setCustomerDialog] = useState(false);
     // "Use the customer from the file" with no saved match: the new-customer
@@ -613,55 +632,13 @@ export function QuotationForm({
         };
     }, [from, form.data.from_details, form.data.from_reset]);
 
-    // "Change logo" on the preview: saved as the salesman's logo, and put on
-    // this quotation through the form.
-    const [logoBusy, setLogoBusy] = useState(false);
+    // The logo is set on the Quotation profile page; null is the company logo.
     const logoUrl =
         form.data.logo_image_id === undefined
             ? (from?.logo_url ?? null)
             : form.data.logo_image_id === null
               ? null
               : annexureUrl(form.data.logo_image_id);
-    const saveLogo = async (file: File | null) => {
-        setLogoBusy(true);
-
-        try {
-            const id = file ? (await uploadQuotationPicture(file)).id : null;
-            const response = await fetch(
-                '/sales-executive/quotation-profile/logo',
-                {
-                    method: 'PUT',
-                    credentials: 'same-origin',
-                    headers: {
-                        Accept: 'application/json',
-                        'Content-Type': 'application/json',
-                        'X-Requested-With': 'XMLHttpRequest',
-                        'X-XSRF-TOKEN': xsrfToken(),
-                    },
-                    body: JSON.stringify({ logo_image_id: id }),
-                },
-            );
-
-            if (!response.ok) {
-                throw new Error('The logo could not be saved.');
-            }
-
-            form.setData((data) => ({ ...data, logo_image_id: id }));
-            toast.success(
-                id === null
-                    ? 'Your new quotations use the company logo.'
-                    : 'Logo saved for your new quotations.',
-            );
-        } catch (error) {
-            toast.error(
-                error instanceof Error
-                    ? error.message
-                    : 'The logo could not be saved.',
-            );
-        } finally {
-            setLogoBusy(false);
-        }
-    };
 
     const layoutOption = (layouts?.options ?? []).find(
         (option) => option.id === form.data.layout_id,
@@ -868,6 +845,23 @@ export function QuotationForm({
         selectedCustomerId === ''
             ? undefined
             : customerMap.get(Number(selectedCustomerId));
+
+    // A new quotation splits the GST by the two states (CGST + SGST in the
+    // same state, IGST otherwise) until the salesman picks it by hand.
+    const [gstAuto, setGstAuto] = useState(mode === 'create');
+    const companyState =
+        from?.company_state || gstinStateCode(shownFrom?.company_gst, states);
+    const gstCustomer =
+        selectedCustomer ?? typedPreviewCustomer(form.data.new_customer);
+    const autoSplit = autoGstSplit(companyState, gstCustomer, states);
+
+    useEffect(() => {
+        // Always sent (null too), so the saved quotation matches the preview.
+        if (gstAuto && form.data.gst_split !== autoSplit) {
+            form.setData('gst_split', autoSplit);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [gstAuto, autoSplit]);
 
     const totals = useMemo(() => {
         let subtotal = 0;
@@ -1624,6 +1618,17 @@ export function QuotationForm({
             }
         }
 
+        // The GST split needs both states (a heads-up, never a block).
+        if (gstAuto && gstCustomer && autoSplit === null) {
+            list.push({
+                level: 'warn',
+                text: companyState
+                    ? "Add the customer's state (or GST number) so the GST is split into CGST + SGST or IGST."
+                    : 'Your company has no state yet, so the GST is shown as one Tax line. Your department admin can set it on Company details.',
+                target: 'quotation-customer',
+            });
+        }
+
         const missingPoints = requirementCheck.results.filter(
             (result) => result.status === 'missing',
         ).length;
@@ -1658,6 +1663,10 @@ export function QuotationForm({
         selectedCustomer,
         shownFrom,
         requirementCheck,
+        gstAuto,
+        gstCustomer,
+        autoSplit,
+        companyState,
     ]);
 
     // Price memory (P3.7): the last price quoted for a typed line of this
@@ -2883,6 +2892,7 @@ export function QuotationForm({
             },
             items: ordered,
             hide_images: form.data.hide_images ?? false,
+            gst_split: form.data.gst_split ?? null,
             annexure_urls: (form.data.annexure ?? []).map(annexureUrl),
             from: shownFrom
                 ? {
@@ -3151,6 +3161,7 @@ export function QuotationForm({
 
     return (
         <div className="space-y-4">
+            <StateSuggestions states={states} />
             {heading && (
                 <SalesPageHeading
                     title={heading.title}
@@ -5046,6 +5057,43 @@ export function QuotationForm({
                                             form.setData('hide_images', value)
                                         }
                                     />
+                                    <ToggleSwitch
+                                        label="Show GST split"
+                                        checked={Boolean(form.data.gst_split)}
+                                        title="Show the tax as CGST + SGST or IGST instead of one Tax line, on the preview, print, PDF and link. The amounts stay the same."
+                                        onChange={(value) => {
+                                            setGstAuto(false);
+                                            form.setData(
+                                                'gst_split',
+                                                value
+                                                    ? (autoSplit ?? 'intra')
+                                                    : null,
+                                            );
+                                        }}
+                                    />
+                                    {form.data.gst_split && (
+                                        <select
+                                            aria-label="GST type"
+                                            value={form.data.gst_split}
+                                            onChange={(event) => {
+                                                setGstAuto(false);
+                                                form.setData(
+                                                    'gst_split',
+                                                    event.target.value as
+                                                        | 'intra'
+                                                        | 'inter',
+                                                );
+                                            }}
+                                            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-800"
+                                        >
+                                            <option value="intra">
+                                                Same state: CGST + SGST
+                                            </option>
+                                            <option value="inter">
+                                                Other state: IGST
+                                            </option>
+                                        </select>
+                                    )}
                                     {sectionShown(
                                         activeLayout,
                                         'signature',
@@ -5190,13 +5238,6 @@ export function QuotationForm({
                             company={company}
                             onHandEdit={() => void editOnPage()}
                             handEditBusy={handBusy}
-                            onLogoChange={
-                                from ? (file) => void saveLogo(file) : undefined
-                            }
-                            onLogoReset={
-                                logoUrl ? () => void saveLogo(null) : undefined
-                            }
-                            logoBusy={logoBusy}
                         />
                     )}
                     <RequirementPanel
@@ -5948,6 +5989,11 @@ function CustomLineFields({
                                     aria-invalid={Boolean(field('tax_rate'))}
                                     className={inputClass('tax_rate')}
                                 />
+                                {gstHint(Number(item.tax_rate ?? 0)) && (
+                                    <p className="mt-1 text-xs text-slate-500">
+                                        {gstHint(Number(item.tax_rate ?? 0))}
+                                    </p>
+                                )}
                                 {error('tax_rate')}
                             </div>
                         </div>
@@ -6671,7 +6717,12 @@ function CustomerDialog({
     const field = (
         key: keyof typeof form.data,
         label: string,
-        options?: { type?: string; required?: boolean; className?: string },
+        options?: {
+            type?: string;
+            required?: boolean;
+            className?: string;
+            list?: string;
+        },
     ) => (
         <div className={options?.className}>
             <Label htmlFor={`new-customer-${key}`}>
@@ -6681,6 +6732,7 @@ function CustomerDialog({
             <Input
                 id={`new-customer-${key}`}
                 type={options?.type ?? 'text'}
+                list={options?.list}
                 value={form.data[key]}
                 onChange={(event) => form.setData(key, event.target.value)}
                 className="mt-1 h-10 border-slate-300"
@@ -6713,7 +6765,7 @@ function CustomerDialog({
                         className: 'sm:col-span-2',
                     })}
                     {field('country', 'Country')}
-                    {field('state', 'State')}
+                    {field('state', 'State', { list: STATE_LIST_ID })}
                     {field('city', 'City')}
                     {field('postal_code', 'Postal code')}
                 </div>
@@ -7542,7 +7594,12 @@ function TypedCustomerFields({
     const field = (
         key: keyof TypedCustomer,
         label: string,
-        options: { type?: string; required?: boolean; wide?: boolean } = {},
+        options: {
+            type?: string;
+            required?: boolean;
+            wide?: boolean;
+            list?: string;
+        } = {},
     ) => (
         <div className={options.wide ? 'sm:col-span-2' : undefined}>
             <Label htmlFor={`typed-customer-${key}`}>
@@ -7552,6 +7609,7 @@ function TypedCustomerFields({
             <Input
                 id={`typed-customer-${key}`}
                 type={options.type ?? 'text'}
+                list={options.list}
                 value={values[key]}
                 onChange={(event) =>
                     onChange({ ...values, [key]: event.target.value })
@@ -7595,7 +7653,7 @@ function TypedCustomerFields({
                     })}
                     {field('tax_number', 'GST / tax number')}
                     {field('city', 'City')}
-                    {field('state', 'State')}
+                    {field('state', 'State', { list: STATE_LIST_ID })}
                     {field('country', 'Country')}
                     {field('postal_code', 'Postal code')}
                 </div>

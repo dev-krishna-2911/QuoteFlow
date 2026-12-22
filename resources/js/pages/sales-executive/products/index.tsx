@@ -17,6 +17,7 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { formatCurrency } from '@/lib/format';
+import { gstSplitText } from '@/lib/gst';
 
 type Product = {
     id: number;
@@ -218,6 +219,11 @@ export default function ProductsIndex({
                                                 </td>
                                                 <td className="py-3 pr-3 text-right text-slate-600">
                                                     {product.tax_rate}%
+                                                    <span className="block text-xs whitespace-nowrap text-slate-500">
+                                                        {gstSplitText(
+                                                            product.tax_rate,
+                                                        )}
+                                                    </span>
                                                 </td>
                                                 <td className="py-3 text-right">
                                                     <SalesStatusBadge

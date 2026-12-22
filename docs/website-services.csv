@@ -1,0 +1,53 @@
+﻿Item name,Model / code,Category,Item type,Unit,Price,Min price,Max price,GST %,HSN / SAC,Description,Keywords,Section,Parameter,Value,Spec unit,Key,Print,Sub-product of,Role,Qty
+Landing page website,WEB-LANDING,Website development,Service,job,8000,,,18,998314,"One-page responsive website for a product, offer or event, with an enquiry form.",landing page one page website,Scope,Pages,1,page,Yes,Yes,,,
+,,,,,,,,,,,,Scope,Enquiry form,Yes,,No,Yes,,,
+,,,,,,,,,,,,Delivery,Delivery time,5,working days,Yes,Yes,,,
+,,,,,,,,,,,,Delivery,Design revisions,2,rounds,No,Yes,,,
+Basic business website,WEB-BASIC,Website development,Service,job,18000,,,18,998314,"Responsive website for a small business: Home, About, Services, Gallery and Contact.",website basic small business static,Scope,Pages,5,pages,Yes,Yes,,,
+,,,,,,,,,,,,Scope,Mobile friendly,Yes,,No,Yes,,,
+,,,,,,,,,,,,Scope,Contact form,Yes,,No,Yes,,,
+,,,,,,,,,,,,Scope,Content management,No,,No,Yes,,,
+,,,,,,,,,,,,Delivery,Delivery time,10,working days,Yes,Yes,,,
+,,,,,,,,,,,,Delivery,Design revisions,2,rounds,No,Yes,,,
+Business website with CMS,WEB-BUSINESS,Website development,Service,job,45000,,,18,998314,"Dynamic website on WordPress that your team can update, with blog, enquiry forms and basic SEO.",website wordpress cms business blog dynamic,Scope,Pages,up to 15,pages,Yes,Yes,,,
+,,,,,,,,,,,,Scope,Content management,WordPress,,Yes,Yes,,,
+,,,,,,,,,,,,Scope,Blog,Yes,,No,Yes,,,
+,,,,,,,,,,,,Scope,Admin training,1,hour,No,Yes,,,
+,,,,,,,,,,,,Delivery,Delivery time,21,working days,No,Yes,,,
+,,,,,,,,,,,,Delivery,Design revisions,3,rounds,No,Yes,,,
+E-commerce website,WEB-ECOM,Website development,Service,job,95000,,,18,998314,"Online store with product catalogue, cart, checkout, payment gateway, order and stock management.",ecommerce online store shop woocommerce shopping cart,Scope,Products set up,up to 500,products,Yes,Yes,,,
+,,,,,,,,,,,,Scope,Payment gateway,Razorpay / PayU / Stripe,,Yes,Yes,,,
+,,,,,,,,,,,,Scope,Order management,Yes,,No,Yes,,,
+,,,,,,,,,,,,Scope,Coupons and discounts,Yes,,No,Yes,,,
+,,,,,,,,,,,,Delivery,Delivery time,35,working days,No,Yes,,,
+,,,,,,,,,,,,Delivery,Design revisions,3,rounds,No,Yes,,,
+Custom web application,WEB-APP,Website development,Service,job,250000,150000,600000,18,998314,"Web portal or application built to your process: user logins, dashboards, reports and integrations. Final price after requirement study.",web application portal custom software dashboard,Scope,Requirement study,Yes,,No,Yes,,,
+,,,,,,,,,,,,Scope,User roles and logins,Yes,,Yes,Yes,,,
+,,,,,,,,,,,,Scope,Technology,Laravel / React,,Yes,Yes,,,
+,,,,,,,,,,,,Delivery,Delivery time,60 to 120,working days,No,Yes,,,
+,,,,,,,,,,,,Support,Free support after launch,3,months,No,Yes,,,
+"Domain registration (.com, 1 year)",DOMAIN-1Y,Hosting and domains,Service,year,1200,,,18,998315,Registration of one .com or .in domain name in your company name for one year.,domain name registration,Service,Domain extension,.com / .in,,Yes,Yes,WEB-BASIC | WEB-BUSINESS | WEB-ECOM,Included,1
+,,,,,,,,,,,,Service,Period,1,year,No,Yes,,,
+Web hosting (1 year),HOST-1Y,Hosting and domains,Service,year,4500,,,18,998315,Fast SSD hosting with daily backup and uptime monitoring for one year.,hosting server web hosting,Service,Storage,20,GB SSD,Yes,Yes,WEB-BUSINESS | WEB-ECOM,Included,1
+,,,,,,,,,,,,Service,Backup,Daily,,No,Yes,,,
+,,,,,,,,,,,,Service,Period,1,year,No,Yes,,,
+SSL certificate (1 year),SSL-1Y,Hosting and domains,Service,year,2500,,,18,998315,"SSL certificate for a secure https:// padlock, installed and renewed for one year.",ssl https security certificate,Service,Type,Domain validated,,Yes,Yes,WEB-ECOM,Included,1
+,,,,,,,,,,,,Service,Period,1,year,No,Yes,,,
+Payment gateway integration,PAY-GATEWAY,Website add-ons,Service,job,6000,,,18,998314,Set-up and testing of one payment gateway on the checkout.,payment gateway razorpay payu stripe,Service,Gateways,1,gateway,Yes,Yes,WEB-ECOM,Included,1
+Basic SEO set-up,SEO-BASIC,Digital marketing,Service,job,7500,,,18,998314,"On-page SEO: titles, meta descriptions, sitemap, Google Search Console and Analytics set-up.",seo search engine google analytics,Service,Pages optimised,up to 15,pages,Yes,Yes,WEB-BUSINESS | WEB-ECOM,Included,1
+,,,,,,,,,,,,Service,Google Search Console,Yes,,No,Yes,,,
+,,,,,,,,,,,,Service,Google Analytics,Yes,,No,Yes,,,
+"Business email (5 accounts, 1 year)",EMAIL-5,Hosting and domains,Service,year,3000,,,18,998315,Five professional email accounts on your domain (name@yourcompany.com) for one year.,email business mail,Service,Accounts,5,,Yes,Yes,WEB-LANDING | WEB-BASIC | WEB-BUSINESS | WEB-ECOM,Optional,1
+,,,,,,,,,,,,Service,Mailbox size,10,GB each,No,Yes,,,
+Logo design,LOGO,Website add-ons,Service,job,5000,,,18,998314,Logo with three concepts and two rounds of changes; files for web and print.,logo branding design,Service,Concepts,3,,Yes,Yes,WEB-LANDING | WEB-BASIC | WEB-BUSINESS,Optional,1
+,,,,,,,,,,,,Service,Revisions,2,rounds,No,Yes,,,
+Extra page,PAGE-EXTRA,Website add-ons,Service,page,1500,,,18,998314,One more designed page beyond the pages in the package.,extra page additional page,Service,Pages,1,page,Yes,Yes,WEB-BASIC | WEB-BUSINESS,Optional,1
+Content writing (per page),CONTENT-PAGE,Website add-ons,Service,page,800,,,18,998314,"Website text written for one page, up to 400 words, SEO friendly.",content writing copywriting,Service,Words,up to 400,per page,Yes,Yes,WEB-BASIC | WEB-BUSINESS | WEB-ECOM,Optional,5
+Product upload (50 products),PRODUCT-UPLOAD-50,Website add-ons,Service,set,2500,,,18,998314,"Upload of 50 products with photos, prices, descriptions and categories.",product upload catalogue data entry,Service,Products,50,,Yes,Yes,WEB-ECOM,Optional,1
+WhatsApp chat button,WA-CHAT,Website add-ons,Service,job,1500,,,18,998314,Floating WhatsApp chat button so visitors can message you directly.,whatsapp chat button,Service,Numbers,1,,Yes,Yes,WEB-LANDING | WEB-BASIC | WEB-BUSINESS | WEB-ECOM,Optional,1
+Google Business Profile set-up,GBP-SETUP,Digital marketing,Service,job,3000,,,18,998313,Creation and verification of your Google Business Profile (Google Maps listing).,google business profile maps listing local seo,Service,Locations,1,,Yes,Yes,WEB-BASIC | WEB-BUSINESS | WEB-ECOM,Optional,1
+Monthly SEO,SEO-MONTHLY,Digital marketing,Service,month,8000,,,18,998314,"Keyword research, on-page fixes, backlinks and a monthly ranking report.",seo monthly marketing ranking,Service,Keywords tracked,up to 20,,Yes,Yes,WEB-BUSINESS | WEB-ECOM,Optional,3
+,,,,,,,,,,,,Service,Report,Monthly,,No,Yes,,,
+Annual maintenance (AMC),AMC-1Y,Maintenance and support,Service,year,12000,,,18,998313,"One year of updates, security patches, backups, small content changes (up to 4 hours a month) and support.",amc maintenance support annual,Service,Content changes,up to 4,hours a month,Yes,Yes,WEB-BASIC | WEB-BUSINESS | WEB-ECOM | WEB-APP,Optional,1
+,,,,,,,,,,,,Service,Response time,1,working day,No,Yes,,,
+,,,,,,,,,,,,Service,Period,1,year,No,Yes,,,

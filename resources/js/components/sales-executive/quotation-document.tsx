@@ -7,6 +7,15 @@ import {
 } from '@/components/sales-executive/hand-text';
 import type { HandEdits } from '@/components/sales-executive/hand-text';
 import { formatDate } from '@/lib/format';
+import {
+    gstHeading,
+    gstLines,
+    gstRateText,
+    gstSummary,
+    lineTax,
+    splitTax,
+    type GstSplit,
+} from '@/lib/gst';
 import { groupEdges, type QuotationGroupInfo } from '@/lib/quotation-groups';
 import {
     arrangeLines,
@@ -54,6 +63,8 @@ export type QuotationDocumentItem = Omit<
     discount_percent: number;
     tax_rate: number;
     line_total: number;
+    /** The line's tax as saved; worked out from the line when absent. */
+    line_tax?: number;
     image_url?: string | null;
     /** This line's picture is left off the quotation. */
     hide_image?: boolean;
@@ -111,6 +122,8 @@ export type QuotationDocumentData = {
     additional_charges: QuotationDocumentCharge[];
     /** Leave every picture out, without deleting any. */
     hide_images?: boolean;
+    /** Show the tax as CGST + SGST ('intra') or IGST ('inter'); one "Tax" line when unset. */
+    gst_split?: GstSplit;
     /** Compare item lines of one category side by side (A12). */
     show_comparison?: boolean;
     /** The "From" part (P5), from the profile copy; company settings when missing. */
@@ -271,14 +284,37 @@ export function QuotationDocument({
         qty: ['Qty', true],
         unit_price: ['Unit price', true],
         discount: ['Disc.', true],
-        tax: ['Tax', true],
+        tax: [gstHeading(quotation.gst_split), true],
         amount: ['Line total', true],
     };
+    // GST shown split: CGST and SGST get a column each (IGST one), rate over
+    // amount, and a GST summary follows the totals. Same as the PDF.
+    const gstIntra = quotation.gst_split === 'intra';
+    const gstOn = Boolean(quotation.gst_split);
+    const span = columns.length + (gstIntra && columns.includes('tax') ? 1 : 0);
+    const summary = gstSummary(quotation.gst_split, [
+        ...quotation.items.map((item) => ({
+            rate: item.tax_rate,
+            ...lineTax(item),
+        })),
+        ...quotation.additional_charges.map((charge) => ({
+            rate: charge.tax_rate,
+            taxable: charge.amount,
+            tax: Math.round((charge.line_total - charge.amount) * 100) / 100,
+        })),
+    ]);
+    const totalLines = gstLines(
+        quotation.gst_split,
+        quotation.tax_total,
+        summary,
+    );
 
     const header = (
-        <header className="flex flex-wrap items-start justify-between gap-6 border-b-2 border-[var(--accent)] pb-3">
+        // Company left, QUOTATION right: a long address wraps inside its
+        // own column instead of pushing the heading under it.
+        <header className="flex items-start justify-between gap-6 border-b-2 border-[var(--accent)] pb-3">
             {sectionShown(layout, 'header') && showCompany ? (
-                <div className="min-w-0">
+                <div className="max-w-[65%] min-w-0 flex-1 break-words">
                     {(from?.logo_url ?? company.logo_url) && (
                         <img
                             src={from?.logo_url ?? company.logo_url ?? ''}
@@ -481,22 +517,33 @@ export function QuotationDocument({
             <table className="w-full border-collapse">
                 <thead>
                     <tr className="bg-[var(--accent)]">
-                        {columns.map((column) => (
-                            <HeaderCell
-                                key={column}
-                                size={size.th}
-                                right={columnHeads[column][1]}
-                            >
-                                {columnHeads[column][0]}
-                            </HeaderCell>
-                        ))}
+                        {columns.map((column) =>
+                            column === 'tax' && gstIntra ? (
+                                <Fragment key={column}>
+                                    <HeaderCell size={size.th} right>
+                                        CGST
+                                    </HeaderCell>
+                                    <HeaderCell size={size.th} right>
+                                        SGST
+                                    </HeaderCell>
+                                </Fragment>
+                            ) : (
+                                <HeaderCell
+                                    key={column}
+                                    size={size.th}
+                                    right={columnHeads[column][1]}
+                                >
+                                    {columnHeads[column][0]}
+                                </HeaderCell>
+                            ),
+                        )}
                     </tr>
                 </thead>
                 <tbody>
                     {quotation.items.length === 0 && (
                         <tr className="border-b border-slate-200">
                             <td
-                                colSpan={columns.length}
+                                colSpan={span}
                                 className={`${td} text-center text-slate-500`}
                             >
                                 No lines yet.
@@ -530,7 +577,7 @@ export function QuotationDocument({
                                 {edge.starts && edge.group && (
                                     <tr className="border-b border-blue-200 bg-blue-50">
                                         <td
-                                            colSpan={columns.length}
+                                            colSpan={span}
                                             className={`${size.cell} font-bold text-[var(--accent)]`}
                                         >
                                             {showImages &&
@@ -698,19 +745,72 @@ export function QuotationDocument({
                                                             </T>
                                                         </td>
                                                     );
-                                                case 'tax':
-                                                    return (
+                                                case 'tax': {
+                                                    if (!gstOn) {
+                                                        return (
+                                                            <td
+                                                                key={column}
+                                                                className={num}
+                                                            >
+                                                                <T
+                                                                    k={`${rowKey}.tax`}
+                                                                >
+                                                                    {gstRateText(
+                                                                        quotation.gst_split,
+                                                                        item.tax_rate,
+                                                                    )}
+                                                                </T>
+                                                            </td>
+                                                        );
+                                                    }
+
+                                                    const tax =
+                                                        lineTax(item).tax;
+                                                    const [cgst, sgst] =
+                                                        splitTax(tax);
+                                                    const cell = (
+                                                        key: string,
+                                                        rate: number,
+                                                        amount: number,
+                                                    ) => (
                                                         <td
-                                                            key={column}
-                                                            className={num}
+                                                            key={key}
+                                                            className={`${num} whitespace-nowrap`}
                                                         >
                                                             <T
-                                                                k={`${rowKey}.tax`}
+                                                                k={`${rowKey}.${key}`}
                                                             >
-                                                                {`${item.tax_rate.toFixed(2)}%`}
+                                                                {`${rate.toFixed(2)}%`}
                                                             </T>
+                                                            <div className="text-slate-500">
+                                                                {money(amount)}
+                                                            </div>
                                                         </td>
                                                     );
+
+                                                    return gstIntra ? (
+                                                        <Fragment key={column}>
+                                                            {cell(
+                                                                'cgst',
+                                                                item.tax_rate /
+                                                                    2,
+                                                                cgst,
+                                                            )}
+                                                            {cell(
+                                                                'sgst',
+                                                                item.tax_rate /
+                                                                    2,
+                                                                sgst,
+                                                            )}
+                                                        </Fragment>
+                                                    ) : (
+                                                        cell(
+                                                            'tax',
+                                                            item.tax_rate,
+                                                            tax,
+                                                        )
+                                                    );
+                                                }
                                                 case 'amount':
                                                     return (
                                                         <td
@@ -737,27 +837,32 @@ export function QuotationDocument({
                                         className="border-b border-slate-200"
                                     >
                                         {columns.map((column) => (
-                                            <td
-                                                key={column}
-                                                className={
-                                                    column === 'item' ||
-                                                    column === 'description'
-                                                        ? td
-                                                        : num
-                                                }
-                                            >
-                                                <T
-                                                    k={`a.${rowKey}.${n + 1}.${HAND_COLUMN[column]}`}
-                                                    blank
-                                                />
-                                            </td>
+                                            <Fragment key={column}>
+                                                <td
+                                                    className={
+                                                        column === 'item' ||
+                                                        column === 'description'
+                                                            ? td
+                                                            : num
+                                                    }
+                                                >
+                                                    <T
+                                                        k={`a.${rowKey}.${n + 1}.${HAND_COLUMN[column]}`}
+                                                        blank
+                                                    />
+                                                </td>
+                                                {column === 'tax' &&
+                                                    gstIntra && (
+                                                        <td className={num} />
+                                                    )}
+                                            </Fragment>
                                         ))}
                                     </tr>
                                 ))}
                                 {underSpecs.length > 0 && (
                                     <tr className="border-b border-slate-200">
                                         <td
-                                            colSpan={columns.length}
+                                            colSpan={span}
                                             className={`${size.cell} pl-6`}
                                         >
                                             {specTable(underSpecs)}
@@ -767,7 +872,7 @@ export function QuotationDocument({
                                 {edge.ends && edge.group && (
                                     <tr className="border-b border-slate-200 bg-slate-50">
                                         <td
-                                            colSpan={columns.length - 1}
+                                            colSpan={span - 1}
                                             className={`${size.cell} font-bold text-slate-700`}
                                         >
                                             {edge.group.name} subtotal
@@ -943,11 +1048,22 @@ export function QuotationDocument({
                             value={money(quotation.additional_tax_total)}
                         />
                     )}
-                    <TotalRow
-                        label="Tax"
-                        k="t.tax"
-                        value={money(quotation.tax_total)}
-                    />
+                    {totalLines.length > 0 ? (
+                        totalLines.map((line) => (
+                            <TotalRow
+                                key={line.key}
+                                label={line.label}
+                                k={line.key}
+                                value={money(line.amount)}
+                            />
+                        ))
+                    ) : (
+                        <TotalRow
+                            label="Tax"
+                            k="t.tax"
+                            value={money(quotation.tax_total)}
+                        />
+                    )}
                     <div
                         className={`mt-1 flex items-center justify-between border-t-2 border-[var(--accent)] pt-1.5 font-bold text-[var(--accent)] ${size.grand}`}
                     >
@@ -958,6 +1074,101 @@ export function QuotationDocument({
                     </div>
                 </dl>
             </div>
+
+            {summary.length > 0 && (
+                <section className={size.gap}>
+                    <SectionTitle>GST summary</SectionTitle>
+                    <table className="w-full border-collapse">
+                        <thead>
+                            <tr className="bg-[var(--accent)]">
+                                <HeaderCell size={size.th}>GST rate</HeaderCell>
+                                <HeaderCell size={size.th} right>
+                                    Taxable value
+                                </HeaderCell>
+                                {gstIntra ? (
+                                    <>
+                                        <HeaderCell size={size.th} right>
+                                            CGST
+                                        </HeaderCell>
+                                        <HeaderCell size={size.th} right>
+                                            SGST
+                                        </HeaderCell>
+                                    </>
+                                ) : (
+                                    <HeaderCell size={size.th} right>
+                                        IGST
+                                    </HeaderCell>
+                                )}
+                                <HeaderCell size={size.th} right>
+                                    Total tax
+                                </HeaderCell>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {[
+                                ...summary.map((row) => ({
+                                    ...row,
+                                    label: `${row.rate.toFixed(2)}%`,
+                                    total: false,
+                                })),
+                                {
+                                    label: 'Total',
+                                    rate: 0,
+                                    taxable: summary.reduce(
+                                        (sum, row) => sum + row.taxable,
+                                        0,
+                                    ),
+                                    tax: summary.reduce(
+                                        (sum, row) => sum + row.tax,
+                                        0,
+                                    ),
+                                    cgst: summary.reduce(
+                                        (sum, row) => sum + row.cgst,
+                                        0,
+                                    ),
+                                    sgst: summary.reduce(
+                                        (sum, row) => sum + row.sgst,
+                                        0,
+                                    ),
+                                    total: true,
+                                },
+                            ].map((row) => (
+                                <tr
+                                    key={row.label}
+                                    className={`border-b border-slate-200 ${row.total ? 'bg-slate-100 font-bold' : ''}`}
+                                >
+                                    <td className={td}>
+                                        {row.label}
+                                        {gstIntra && !row.total && (
+                                            <span className="text-slate-500">
+                                                {` (${(row.rate / 2).toFixed(2)}% + ${(row.rate / 2).toFixed(2)}%)`}
+                                            </span>
+                                        )}
+                                    </td>
+                                    <td className={num}>
+                                        {money(row.taxable)}
+                                    </td>
+                                    {gstIntra ? (
+                                        <>
+                                            <td className={num}>
+                                                {money(row.cgst)}
+                                            </td>
+                                            <td className={num}>
+                                                {money(row.sgst)}
+                                            </td>
+                                        </>
+                                    ) : (
+                                        <td className={num}>
+                                            {money(row.tax)}
+                                        </td>
+                                    )}
+                                    <td className={num}>{money(row.tax)}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </section>
+            )}
 
             {quotation.additional_charges.length > 0 && (
                 <section className={size.gap}>

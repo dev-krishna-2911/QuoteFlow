@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\IndianStates;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
@@ -39,6 +40,20 @@ use Illuminate\Support\Carbon;
 ])]
 class Customer extends Model
 {
+    /**
+     * An Indian state is kept in its standard spelling ("gujrat", "GJ" and
+     * "24" become "Gujarat"), whichever form or import saved it, so the GST
+     * split can compare states. A state abroad is kept as typed.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (Customer $customer): void {
+            if ($customer->isDirty(['state', 'country']) && IndianStates::isIndia($customer->country)) {
+                $customer->state = IndianStates::normalize($customer->state);
+            }
+        });
+    }
+
     protected function casts(): array
     {
         return [

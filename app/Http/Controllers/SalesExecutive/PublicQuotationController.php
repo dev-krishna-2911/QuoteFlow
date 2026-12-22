@@ -199,11 +199,12 @@ class PublicQuotationController extends Controller
             'warranty_terms' => $quotation->warranty_terms,
             'annexure_urls' => array_map(fn (int $id): string => route('quotations.public.image', ['token' => $token, 'image' => $id]), $quotation->annexure ?? []),
             'hide_images' => $quotation->hide_images,
+            'gst_split' => $quotation->gst_split,
             'show_comparison' => $quotation->show_comparison,
             // Hand edits (E4) replace the generated page here too; read back as clean runs.
             'manual' => $quotation->isHandEdited() ? QuotationController::handEditsPayload($quotation) : null,
             'from' => [
-                ...$quotation->fromDetails($this->companyProfile->get()),
+                ...$quotation->fromDetails($this->companyProfile->get($quotation->department)),
                 'signature_url' => ($signature = $quotation->signatureImageId()) === null
                     ? null
                     : route('quotations.public.image', ['token' => $token, 'image' => $signature]),

@@ -24,7 +24,18 @@ type PlanRow = {
     reasons: string[];
     specs: number;
     subs: number;
+    part_of: string[];
+    only_links: boolean;
 };
+
+type PlanColumn = {
+    index: number;
+    heading: string;
+    field: string;
+    example: string | null;
+};
+
+type ColumnChoice = { value: string; label: string; group: string };
 
 type Plan = {
     rows: PlanRow[];
@@ -32,7 +43,53 @@ type Plan = {
     counts: Record<PlanStatus, number>;
     truncated: boolean;
     sheets: { items: string | null; specs: string | null; subs: string | null };
+    columns: PlanColumn[];
+    header_row: number;
+    needs_name: boolean;
+    choices: ColumnChoice[];
 };
+
+/** The "Use it as" menu, grouped the way the server lists it. */
+function ColumnSelect({
+    column,
+    choices,
+    disabled,
+    onChange,
+}: {
+    column: PlanColumn;
+    choices: ColumnChoice[];
+    disabled: boolean;
+    onChange: (field: string) => void;
+}) {
+    const groups = [...new Set(choices.map((choice) => choice.group))];
+
+    return (
+        <select
+            value={column.field}
+            disabled={disabled}
+            aria-label={`Use the column “${column.heading || column.index + 1}” as`}
+            onChange={(event) => onChange(event.target.value)}
+            className={cn(
+                'h-8 w-full rounded-md border bg-white px-2 text-sm text-slate-800',
+                column.field === ''
+                    ? 'border-slate-200 text-slate-500'
+                    : 'border-slate-300',
+            )}
+        >
+            {groups.map((group) => (
+                <optgroup key={group} label={group}>
+                    {choices
+                        .filter((choice) => choice.group === group)
+                        .map((choice) => (
+                            <option key={choice.value} value={choice.value}>
+                                {choice.label}
+                            </option>
+                        ))}
+                </optgroup>
+            ))}
+        </select>
+    );
+}
 
 type Mode = 'skip' | 'update';
 
@@ -84,6 +141,8 @@ export function ItemImportDialog({
     const [pictures, setPictures] = useState<File[]>([]);
     const [mode, setMode] = useState<Mode>('skip');
     const [plan, setPlan] = useState<Plan | null>(null);
+    // What each column is, once changed in "Match the columns"; null = as read.
+    const [columns, setColumns] = useState<string[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
 
@@ -91,11 +150,16 @@ export function ItemImportDialog({
         setFile(null);
         setPictures([]);
         setPlan(null);
+        setColumns(null);
         setError(null);
         setMode('skip');
     };
 
-    const send = async (url: string, chosenMode: Mode) => {
+    const send = async (
+        url: string,
+        chosenMode: Mode,
+        chosenColumns: string[] | null = columns,
+    ) => {
         if (!file) {
             return null;
         }
@@ -107,6 +171,10 @@ export function ItemImportDialog({
             const body = new FormData();
             body.append('file', file);
             body.append('mode', chosenMode);
+
+            if (chosenColumns) {
+                body.append('columns', JSON.stringify(chosenColumns));
+            }
 
             // Photos are turned into small PNG files here; the server reads PNG only.
             for (const picture of pictures) {
@@ -145,9 +213,24 @@ export function ItemImportDialog({
         }
     };
 
-    const preview = async (chosenMode: Mode = mode) => {
-        const json = await send(`${BASE}/preview`, chosenMode);
+    const preview = async (
+        chosenMode: Mode = mode,
+        chosenColumns: string[] | null = columns,
+    ) => {
+        const json = await send(`${BASE}/preview`, chosenMode, chosenColumns);
         setPlan(json ? (json as Plan) : null);
+    };
+
+    const chooseColumn = (index: number, field: string) => {
+        if (!plan) {
+            return;
+        }
+
+        const next = plan.columns.map((column) =>
+            column.index === index ? field : column.field,
+        );
+        setColumns(next);
+        void preview(mode, next);
     };
 
     const runImport = async () => {
@@ -167,7 +250,8 @@ export function ItemImportDialog({
         router.reload();
     };
 
-    const saving = plan ? plan.counts.new + plan.counts.update : 0;
+    const saving =
+        plan && !plan.needs_name ? plan.counts.new + plan.counts.update : 0;
 
     return (
         <Dialog
@@ -184,9 +268,11 @@ export function ItemImportDialog({
                 <DialogHeader>
                     <DialogTitle>Import items from Excel</DialogTitle>
                     <DialogDescription className="text-slate-600">
-                        An Excel file with an Items sheet (and optional Specs
-                        and Sub-products sheets), or one CSV with a row per
-                        specification. Nothing is saved until you press Import.
+                        An Excel or CSV file with one line per item. Any
+                        headings work: check “Match the columns” after reading.
+                        Add a “Sub-product of” column (the main item’s code) to
+                        link included or optional items. Nothing is saved until
+                        you press Import.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -203,6 +289,7 @@ export function ItemImportDialog({
                                 onChange={(event) => {
                                     setFile(event.target.files?.[0] ?? null);
                                     setPlan(null);
+                                    setColumns(null);
                                     setError(null);
                                 }}
                             />
@@ -291,6 +378,77 @@ export function ItemImportDialog({
 
                     {plan && (
                         <div className="flex flex-col gap-3">
+                            {plan.columns.length > 0 && (
+                                <details
+                                    open={plan.needs_name || columns !== null}
+                                    className="rounded-lg border border-slate-200"
+                                >
+                                    <summary className="cursor-pointer px-3 py-2 font-medium text-slate-800">
+                                        Match the columns
+                                        <span className="ml-2 font-normal text-slate-500">
+                                            headings on row {plan.header_row};
+                                            change any choice and the preview
+                                            updates
+                                        </span>
+                                    </summary>
+                                    <div className="overflow-x-auto border-t border-slate-200">
+                                        <table className="w-full text-left">
+                                            <thead className="bg-slate-50 text-xs text-slate-500 uppercase">
+                                                <tr>
+                                                    <th className="px-3 py-2">
+                                                        Column in your file
+                                                    </th>
+                                                    <th className="px-3 py-2">
+                                                        Example
+                                                    </th>
+                                                    <th className="w-64 px-3 py-2">
+                                                        Use it as
+                                                    </th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {plan.columns.map((column) => (
+                                                    <tr
+                                                        key={column.index}
+                                                        className="border-t border-slate-100"
+                                                    >
+                                                        <td className="px-3 py-1.5 font-medium text-slate-800">
+                                                            {column.heading || (
+                                                                <span className="text-slate-400">
+                                                                    (no heading)
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                        <td className="max-w-48 truncate px-3 py-1.5 text-slate-500">
+                                                            {column.example ??
+                                                                '—'}
+                                                        </td>
+                                                        <td className="px-3 py-1.5">
+                                                            <ColumnSelect
+                                                                column={column}
+                                                                choices={
+                                                                    plan.choices
+                                                                }
+                                                                disabled={
+                                                                    loading
+                                                                }
+                                                                onChange={(
+                                                                    field,
+                                                                ) =>
+                                                                    chooseColumn(
+                                                                        column.index,
+                                                                        field,
+                                                                    )
+                                                                }
+                                                            />
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </details>
+                            )}
                             <p className="text-slate-700">
                                 Read sheet “{plan.sheets.items}”
                                 {plan.sheets.specs &&
@@ -330,9 +488,9 @@ export function ItemImportDialog({
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {plan.rows.map((row) => (
+                                        {plan.rows.map((row, index) => (
                                             <tr
-                                                key={row.row}
+                                                key={`${row.row}-${index}`}
                                                 className="border-t border-slate-100 align-top"
                                             >
                                                 <td className="px-3 py-2 text-slate-500">
@@ -345,6 +503,20 @@ export function ItemImportDialog({
                                                     {row.code && (
                                                         <div className="text-xs text-slate-500">
                                                             {row.code}
+                                                        </div>
+                                                    )}
+                                                    {row.only_links && (
+                                                        <div className="text-xs text-slate-500">
+                                                            Saved item: gets the
+                                                            new sub-products
+                                                        </div>
+                                                    )}
+                                                    {row.part_of.length > 0 && (
+                                                        <div className="text-xs text-blue-700">
+                                                            Sub-product of{' '}
+                                                            {row.part_of.join(
+                                                                ', ',
+                                                            )}
                                                         </div>
                                                     )}
                                                     {row.reasons.map(

@@ -22,6 +22,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $company_name
  * @property string|null $company_address
  * @property string|null $company_gst
+ * @property string|null $company_state GST state code, e.g. "24"
  * @property string|null $industry
  * @property int|null $signature_image_id
  * @property int|null $logo_image_id
@@ -34,7 +35,7 @@ use Illuminate\Support\Carbon;
  */
 #[Fillable([
     'user_id', 'department_id', 'display_name', 'designation', 'contact_email', 'phone',
-    'company_name', 'company_address', 'company_gst', 'industry', 'signature_image_id', 'logo_image_id',
+    'company_name', 'company_address', 'company_gst', 'company_state', 'industry', 'signature_image_id', 'logo_image_id',
     'default_payment_terms', 'default_delivery_terms', 'default_warranty_terms', 'default_validity_days',
 ])]
 class SalesProfile extends Model
@@ -75,9 +76,10 @@ class SalesProfile extends Model
     }
 
     /**
-     * The saved profile, or an unsaved one filled from the login account and
-     * the platform's company settings (P5: "first filled from the Super
-     * Admin's company settings").
+     * The saved profile, or an unsaved one filled from the login account.
+     * The company fields start empty: left empty, they print the
+     * department's company details (set by its admin), so a later change
+     * there reaches this salesman too.
      *
      * @param  array{name:string, email:string, phone:string, address:string}  $company
      */
@@ -89,8 +91,6 @@ class SalesProfile extends Model
                 'department_id' => $department->id,
                 'display_name' => $user->name,
                 'contact_email' => $user->email,
-                'company_name' => $company['name'] !== '' ? $company['name'] : null,
-                'company_address' => $company['address'] !== '' ? $company['address'] : null,
             ]);
     }
 
@@ -123,20 +123,23 @@ class SalesProfile extends Model
 
         return $this->only([
             'display_name', 'designation', 'contact_email', 'phone', 'company_name',
-            'company_address', 'company_gst', 'industry', 'signature_image_id', 'logo_image_id',
+            'company_address', 'company_gst', 'company_state', 'industry', 'signature_image_id', 'logo_image_id',
         ]);
     }
 
     /**
      * Labels of the summary fields still empty, plus "Default terms".
      *
+     * A blank company field that the department fills in is not missing.
+     *
+     * @param  array<string, string>  $inherited  the department's company details
      * @return list<string>
      */
-    public function missing(): array
+    public function missing(array $inherited = []): array
     {
         $missing = [];
         foreach (self::SUMMARY_FIELDS as $field => $label) {
-            if (trim((string) $this->getAttribute($field)) === '') {
+            if (trim((string) $this->getAttribute($field)) === '' && trim($inherited[$field] ?? '') === '') {
                 $missing[] = $label;
             }
         }

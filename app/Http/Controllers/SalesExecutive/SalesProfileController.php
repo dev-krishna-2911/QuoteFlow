@@ -13,6 +13,7 @@ use App\Models\Quotation;
 use App\Models\SalesProfile;
 use App\Models\User;
 use App\Support\Feature;
+use App\Support\IndianStates;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -37,12 +38,17 @@ class SalesProfileController extends Controller
     {
         $this->context->authorize($request, SalesExecutivePermissions::QUOTATIONS_CREATE);
         $profile = $this->profile($request);
+        // What prints where a company field is left empty: the department's details.
+        $inherited = self::inherited($this->companyProfile->get($this->context->department($request)));
 
         return Inertia::render('sales-executive/quotation-profile/index', [
             'profile' => self::payload($profile),
             'saved' => $profile->exists,
-            'missing' => $profile->missing(),
+            'missing' => $profile->missing($inherited),
             'maxValidityDays' => Quotation::MAX_VALIDITY_DAYS,
+            'departmentCompany' => $inherited,
+            'departmentLogoUrl' => $this->companyProfile->get($this->context->department($request))['logo_url'],
+            'states' => IndianStates::options(),
             'abilities' => [
                 'update' => $this->context->can($request, SalesExecutivePermissions::QUOTATIONS_CREATE, Feature::MANUAL_QUOTATION_CREATION),
             ],
@@ -62,8 +68,15 @@ class SalesProfileController extends Controller
             'company_name' => ['nullable', 'string', 'max:160'],
             'company_address' => ['nullable', 'string', 'max:500'],
             'company_gst' => ['nullable', 'string', 'max:30'],
+            'company_state' => ['nullable', Rule::in(IndianStates::codes())],
             'industry' => ['nullable', 'string', 'max:80'],
-            // Only a picture this salesman uploaded in this department.
+            // Only pictures this salesman uploaded in this department.
+            'logo_image_id' => [
+                'nullable', 'integer',
+                Rule::exists('quotation_images', 'id')
+                    ->where('department_id', $profile->department_id)
+                    ->where('uploaded_by', $profile->user_id),
+            ],
             'signature_image_id' => [
                 'nullable', 'integer',
                 Rule::exists('quotation_images', 'id')
@@ -73,6 +86,7 @@ class SalesProfileController extends Controller
             ...self::termRules(),
         ], [
             'signature_image_id.exists' => 'Upload the signature again.',
+            'logo_image_id.exists' => 'Upload the logo again.',
             'phone.regex' => 'Use digits, spaces, +, - and brackets only.',
         ]);
 
@@ -148,12 +162,34 @@ class SalesProfileController extends Controller
         return [
             ...$profile->only([
                 'display_name', 'designation', 'contact_email', 'phone', 'company_name', 'company_address',
-                'company_gst', 'industry', 'default_payment_terms', 'default_delivery_terms',
+                'company_gst', 'company_state', 'industry', 'default_payment_terms', 'default_delivery_terms',
                 'default_warranty_terms', 'default_validity_days', 'signature_image_id',
             ]),
             'signature_url' => $profile->signature_image_id === null
                 ? null
                 : route('sales-executive.quotation-images.show', $profile->signature_image_id),
+            // The salesman's own logo; null prints the department's.
+            'logo_image_id' => $profile->logo_image_id,
+            'logo_url' => $profile->logo_image_id === null
+                ? null
+                : route('sales-executive.quotation-images.show', $profile->logo_image_id),
+        ];
+    }
+
+    /**
+     * The department's company details, as shown under an empty profile field.
+     *
+     * @param  array{name:string, address:string, gst:string, state:string}  $company
+     * @return array{company_name:string, company_address:string, company_gst:string, company_state:string, company_state_name:string}
+     */
+    public static function inherited(array $company): array
+    {
+        return [
+            'company_name' => $company['name'],
+            'company_address' => $company['address'],
+            'company_gst' => $company['gst'],
+            'company_state' => $company['state'],
+            'company_state_name' => IndianStates::STATES[$company['state']] ?? '',
         ];
     }
 
@@ -162,7 +198,7 @@ class SalesProfileController extends Controller
      */
     public static function resolve(User $user, Department $department, CompanyProfile $company): SalesProfile
     {
-        return SalesProfile::forMember($user, $department, $company->get());
+        return SalesProfile::forMember($user, $department, $company->get($department));
     }
 
     private function profile(Request $request): SalesProfile

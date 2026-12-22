@@ -14,6 +14,10 @@ use Illuminate\Support\Carbon;
  * @property string|null $description
  * @property string $status
  * @property string|null $logo_path
+ * @property string|null $company_name
+ * @property string|null $company_address
+ * @property string|null $company_gst
+ * @property string|null $company_state GST state code, e.g. "24"
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */

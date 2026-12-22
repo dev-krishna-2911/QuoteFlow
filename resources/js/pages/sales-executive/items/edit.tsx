@@ -44,6 +44,7 @@ import {
     uploadCanvas,
     uploadQuotationPicture,
 } from '@/lib/quotation-image-upload';
+import { gstHint } from '@/lib/gst';
 import { cn } from '@/lib/utils';
 import { BrandList } from '@/components/sales-executive/brand-list';
 
@@ -1103,6 +1104,7 @@ function BasicTab({
         label: string,
         max: number,
         extra: Record<string, unknown> = {},
+        hint: string | null = null,
     ) => (
         <div className="grid gap-1.5">
             <Label htmlFor={`item-${key}`}>{label}</Label>
@@ -1114,6 +1116,7 @@ function BasicTab({
                 aria-invalid={errors[key] ? true : undefined}
                 {...extra}
             />
+            {hint && <p className="text-xs text-slate-500">{hint}</p>}
             <FieldError message={errors[key]} />
         </div>
     );
@@ -1153,12 +1156,18 @@ function BasicTab({
                     step: '0.01',
                     inputMode: 'decimal',
                 })}
-                {text('tax_rate', 'GST %', 6, {
-                    type: 'number',
-                    min: 0,
-                    max: 100,
-                    step: '0.01',
-                })}
+                {text(
+                    'tax_rate',
+                    'GST %',
+                    6,
+                    {
+                        type: 'number',
+                        min: 0,
+                        max: 100,
+                        step: '0.01',
+                    },
+                    gstHint(Number(form.tax_rate)),
+                )}
                 {text('hsn', 'HSN / SAC (optional)', 20)}
             </div>
             <BrandList

@@ -43,6 +43,8 @@ Route::middleware(['auth', 'verified', 'department_admin'])
         Route::get('reports/export', [DepartmentInsightsController::class, 'exportReport'])->middleware('feature_enabled:CSV_EXPORT')->name('reports.export');
         Route::get('leads', [DepartmentInsightsController::class, 'leads'])->name('leads');
         Route::get('pricing', [DepartmentInsightsController::class, 'pricing'])->name('pricing');
+        Route::get('company', [DepartmentAdminController::class, 'company'])->name('company');
+        Route::put('company', [DepartmentAdminController::class, 'updateCompany'])->middleware('throttle:30,1')->name('company.update');
         Route::get('settings', [DepartmentAdminController::class, 'settings'])->name('settings');
         Route::post('settings/logo', [DepartmentAdminController::class, 'updateLogo'])->middleware('throttle:20,1')->name('settings.logo.update');
         Route::delete('settings/logo', [DepartmentAdminController::class, 'removeLogo'])->name('settings.logo.destroy');

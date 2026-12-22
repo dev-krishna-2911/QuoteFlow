@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Actions\SalesExecutive\LeadStatus;
 use App\Support\HandEdits;
+use App\Support\IndianStates;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -51,6 +52,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $delivery_terms
  * @property string|null $warranty_terms
  * @property bool $hide_images
+ * @property string|null $gst_split
  * @property bool $show_comparison
  * @property int|null $layout_id
  * @property array<string, mixed>|null $layout_snapshot
@@ -88,7 +90,7 @@ use Illuminate\Support\Carbon;
     'issue_date', 'valid_until', 'subtotal', 'discount_total',
     'additional_charges_total', 'additional_tax_total', 'tax_total', 'total',
     'notes', 'terms', 'payment_terms', 'delivery_terms', 'warranty_terms',
-    'approved_at', 'accepted_at', 'annexure', 'hide_images', 'show_comparison', 'layout_id', 'layout_snapshot', 'profile_snapshot', 'signature_on', 'requirement_text', 'requirement_source',
+    'approved_at', 'accepted_at', 'annexure', 'hide_images', 'gst_split', 'show_comparison', 'layout_id', 'layout_snapshot', 'profile_snapshot', 'signature_on', 'requirement_text', 'requirement_source',
     'revision_of', 'revision',
 ])]
 class Quotation extends Model
@@ -152,7 +154,7 @@ class Quotation extends Model
     public const MAX_VALIDITY_DAYS = 365;
 
     /** Profile fields "Edit for this quotation" may change (P3). */
-    public const FROM_FIELDS = ['display_name', 'designation', 'contact_email', 'phone', 'company_name', 'company_address', 'company_gst', 'industry'];
+    public const FROM_FIELDS = ['display_name', 'designation', 'contact_email', 'phone', 'company_name', 'company_address', 'company_gst', 'company_state', 'industry'];
 
     public const STATUS_DRAFT = 'draft';
 
@@ -245,6 +247,128 @@ class Quotation extends Model
     public function assignedExecutive(): BelongsTo
     {
         return $this->belongsTo(User::class, 'assigned_to');
+    }
+
+    /**
+     * CGST + SGST or IGST for a new quotation: the company's state (From)
+     * against the customer's (state, else GSTIN; outside India is IGST).
+     * Null when either is not known: the tax then shows as one line.
+     *
+     * @param  array{name:string, email:string, phone:string, address:string, gst?:string, state?:string}  $company
+     */
+    public function autoGstSplit(array $company): ?string
+    {
+        $from = $this->fromDetails($company);
+
+        return IndianStates::split(
+            $from['company_state'] !== '' ? $from['company_state'] : null,
+            IndianStates::placeOf($this->customer_state, $this->customer_tax_number, $this->customer_country),
+        );
+    }
+
+    /** CGST + SGST: the same state. */
+    public const GST_INTRA = 'intra';
+
+    /** IGST: another state. */
+    public const GST_INTER = 'inter';
+
+    /**
+     * The tax lines of the totals when the GST is shown split: CGST and SGST
+     * (half each, the odd paisa on SGST, so they add up to the tax exactly)
+     * or IGST. Empty when the quotation shows one "Tax" line.
+     *
+     * @return list<array{key: string, label: string, amount: float}>
+     */
+    public function gstLines(): array
+    {
+        $tax = round((float) $this->tax_total, 2);
+        $summary = $this->gstSummary();
+        // The totals add up the same per-line split as the lines and the
+        // summary; one Tax amount split in two is only the fallback.
+        $fromLines = $summary !== [] && abs(array_sum(array_column($summary, 'tax')) - $tax) < 0.005;
+        $cgst = $fromLines ? round(array_sum(array_column($summary, 'cgst')), 2) : self::splitTax($tax)[0];
+
+        return match ($this->gst_split) {
+            self::GST_INTRA => [
+                ['key' => 't.cgst', 'label' => 'CGST', 'amount' => $cgst],
+                ['key' => 't.sgst', 'label' => 'SGST', 'amount' => round($tax - $cgst, 2)],
+            ],
+            self::GST_INTER => [['key' => 't.igst', 'label' => 'IGST', 'amount' => $tax]],
+            default => [],
+        };
+    }
+
+    /**
+     * One tax amount as CGST and SGST: half each, the odd paisa on SGST.
+     *
+     * @return array{0: float, 1: float}
+     */
+    public static function splitTax(float $tax): array
+    {
+        $cgst = round($tax / 2, 2);
+
+        return [$cgst, round($tax - $cgst, 2)];
+    }
+
+    /**
+     * The GST summary at the end when the GST is shown split: per rate, the
+     * taxable value and the tax of every counted line and charge. CGST and
+     * SGST are the sums of each line's own split, as the line columns show.
+     *
+     * @return list<array{rate: float, taxable: float, tax: float, cgst: float, sgst: float}>
+     */
+    public function gstSummary(): array
+    {
+        if ($this->gst_split === null) {
+            return [];
+        }
+
+        $rows = [];
+        $add = function (float $rate, float $taxable, float $tax) use (&$rows): void {
+            $key = number_format($rate, 2, '.', '');
+            [$cgst, $sgst] = self::splitTax($tax);
+            $row = $rows[$key] ?? ['rate' => round($rate, 2), 'taxable' => 0.0, 'tax' => 0.0, 'cgst' => 0.0, 'sgst' => 0.0];
+            $rows[$key] = [
+                'rate' => $row['rate'],
+                'taxable' => round($row['taxable'] + $taxable, 2),
+                'tax' => round($row['tax'] + $tax, 2),
+                'cgst' => round($row['cgst'] + $cgst, 2),
+                'sgst' => round($row['sgst'] + $sgst, 2),
+            ];
+        };
+
+        foreach ($this->items as $line) {
+            // Included supply and extras not chosen carry no amount.
+            if ((float) $line->line_total === 0.0 && (float) $line->line_tax === 0.0) {
+                continue;
+            }
+            $add((float) $line->tax_rate, (float) $line->line_subtotal - (float) $line->line_discount, (float) $line->line_tax);
+        }
+        foreach ($this->additionalCharges as $charge) {
+            if ((float) $charge->line_tax > 0) {
+                $add((float) $charge->tax_rate, (float) $charge->amount, (float) $charge->line_tax);
+            }
+        }
+        ksort($rows, SORT_NUMERIC);
+
+        return array_values($rows);
+    }
+
+    /** The tax column's heading and one line's rate, as the GST is shown. */
+    public function gstRateText(float $rate): string
+    {
+        return $this->gst_split === self::GST_INTRA
+            ? number_format($rate / 2, 2).'% + '.number_format($rate / 2, 2).'%'
+            : number_format($rate, 2).'%';
+    }
+
+    public function gstHeading(): string
+    {
+        return match ($this->gst_split) {
+            self::GST_INTRA => 'CGST + SGST',
+            self::GST_INTER => 'IGST',
+            default => 'Tax',
+        };
     }
 
     /** @return HasMany<QuotationEmail, $this> */
@@ -365,18 +489,25 @@ class Quotation extends Model
      * The "From" part (P5): the profile copy taken when the quotation was
      * made, falling back to the company settings and the assigned salesman.
      *
-     * @param  array{name:string, email:string, phone:string, address:string}  $company
-     * @return array{company_name:string, company_address:string, company_gst:string, name:string, designation:string, email:string, phone:string}
+     * The company's GSTIN and state come from the copy too: a department that
+     * later moves state does not change a quotation already made.
+     *
+     * @param  array{name:string, email:string, phone:string, address:string, gst?:string, state?:string}  $company
+     * @return array{company_name:string, company_address:string, company_gst:string, company_state:string, company_state_name:string, name:string, designation:string, email:string, phone:string}
      */
     public function fromDetails(array $company): array
     {
         $profile = $this->profile_snapshot ?? [];
         $text = fn (string $key): string => trim((string) ($profile[$key] ?? ''));
+        $gst = $text('company_gst') !== '' ? $text('company_gst') : (string) ($company['gst'] ?? '');
+        $state = IndianStates::code($text('company_state')) ?? IndianStates::codeFromGstin($gst) ?? IndianStates::code($company['state'] ?? null) ?? '';
 
         return [
             'company_name' => $text('company_name') !== '' ? $text('company_name') : $company['name'],
             'company_address' => $text('company_address') !== '' ? $text('company_address') : $company['address'],
-            'company_gst' => $text('company_gst'),
+            'company_gst' => $gst,
+            'company_state' => $state,
+            'company_state_name' => IndianStates::STATES[$state] ?? '',
             'name' => $text('display_name') !== '' ? $text('display_name') : (string) $this->assignedExecutive?->name,
             'designation' => $text('designation'),
             'email' => $text('contact_email'),

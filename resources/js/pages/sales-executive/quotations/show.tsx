@@ -61,6 +61,7 @@ import {
     pdfButtonBusyClass,
     usePdfDownload,
 } from '@/lib/pdf-download';
+import { gstLines } from '@/lib/gst';
 import { cn } from '@/lib/utils';
 
 type Item = {
@@ -185,6 +186,7 @@ export default function ShowQuotation({
         items: Item[];
         groups?: QuotationGroupInfo[];
         hide_images?: boolean;
+        gst_split?: 'intra' | 'inter' | null;
         show_comparison?: boolean;
         layout?: QuotationLayoutDesign;
         revision?: number;
@@ -1017,12 +1019,34 @@ export default function ShowQuotation({
                                             </dd>
                                         </div>
                                     )}
-                                    <div className="flex justify-between">
-                                        <dt className="text-slate-500">Tax</dt>
-                                        <dd className="font-medium text-slate-900">
-                                            {money(quotation.tax_total)}
-                                        </dd>
-                                    </div>
+                                    {(gstLines(
+                                        quotation.gst_split,
+                                        quotation.tax_total,
+                                    ).length > 0
+                                        ? gstLines(
+                                              quotation.gst_split,
+                                              quotation.tax_total,
+                                          )
+                                        : [
+                                              {
+                                                  key: 't.tax',
+                                                  label: 'Tax',
+                                                  amount: quotation.tax_total,
+                                              },
+                                          ]
+                                    ).map((line) => (
+                                        <div
+                                            key={line.key}
+                                            className="flex justify-between"
+                                        >
+                                            <dt className="text-slate-500">
+                                                {line.label}
+                                            </dt>
+                                            <dd className="font-medium text-slate-900">
+                                                {money(line.amount)}
+                                            </dd>
+                                        </div>
+                                    ))}
                                     <div className="flex justify-between border-t border-slate-200 pt-2 text-base">
                                         <dt className="font-semibold text-slate-900">
                                             Grand total

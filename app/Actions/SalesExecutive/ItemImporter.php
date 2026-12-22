@@ -35,6 +35,14 @@ use Illuminate\Validation\ValidationException;
  *   item, then a catalog product (SKU or name), else kept as a typed name.
  * - An item inside itself, or two items inside each other, is refused.
  *
+ * Any layout (ItemImportColumns): the heading row may sit below a title, the
+ * headings are matched loosely, a column nobody knows becomes a spec of each
+ * item, and the person can change what any column means in the preview.
+ * An Items sheet (or a CSV) can also carry sub-products on the item's own
+ * line: "Sub-product of" names the main item(s), split by |. Those links are
+ * added to what the main item already has (matched by the sub-product), and
+ * a main item that is saved but not in the file is updated in Update mode.
+ *
  * @phpstan-type Records list<array{row: int, cells: list<string|null>}>
  * @phpstan-type PlanRow array{row: int, name: string, code: ?string, status: 'new'|'update'|'skip'|'error', reasons: list<string>, specs: int, subs: int}
  */
@@ -47,6 +55,8 @@ final class ItemImporter
     public const MODE_SKIP = 'skip';
 
     public const MODE_UPDATE = 'update';
+
+    public const NEEDS_NAME = 'No column holds the item name. In "Match the columns", choose "Item name" for the right column.';
 
     /** Normalised headings (lower case, letters and digits only) per field. */
     private const ITEM_HEADINGS = [
@@ -120,7 +130,13 @@ final class ItemImporter
         'subs' => ['sub products', 'subproducts', 'sub items', 'included and optional', 'supply'],
     ];
 
-    public function __construct(private readonly ItemLibrary $library) {}
+    /** The section of a spec that came from a column of its own ("Warranty"). */
+    public const COLUMN_SPEC_SECTION = 'Other details';
+
+    public function __construct(
+        private readonly ItemLibrary $library,
+        private readonly ItemImportColumns $columns = new ItemImportColumns,
+    ) {}
 
     /**
      * Which sheet is which, by sheet name; without an Items sheet, the first
@@ -148,17 +164,21 @@ final class ItemImporter
     /**
      * @param  array{items: Records, specs: Records, subs: Records}  $records
      * @param  array<string, UploadedFile>  $pictures  Chosen picture files by lower-case file name.
-     * @return array{rows: list<PlanRow>, problems: list<string>, counts: array{new: int, update: int, skip: int, error: int}, truncated: bool}
+     * @param  list<string>|null  $columns  What each Items column is, as chosen in the preview.
+     * @return array{rows: list<array<string, mixed>>, problems: list<string>, counts: array{new: int, update: int, skip: int, error: int}, truncated: bool, columns: list<array{index: int, heading: string, field: string, example: ?string}>, header_row: int, needs_name: bool}
      */
-    public function plan(Department $department, array $records, string $mode, bool $canFixPrice, array $pictures = []): array
+    public function plan(Department $department, array $records, string $mode, bool $canFixPrice, array $pictures = [], ?array $columns = null): array
     {
-        $plan = $this->build($department, $records, $mode, $canFixPrice, $pictures);
+        $plan = $this->build($department, $records, $mode, $canFixPrice, $pictures, $columns);
 
         return [
             'rows' => array_values(array_map(fn (ItemImportEntry $entry): array => $entry->toArray(), $plan['entries'])),
             'problems' => $plan['problems'],
             'counts' => $plan['counts'],
             'truncated' => $plan['truncated'],
+            'columns' => $plan['columns'],
+            'header_row' => $plan['header_row'],
+            'needs_name' => $plan['needs_name'],
         ];
     }
 
@@ -167,11 +187,16 @@ final class ItemImporter
      *
      * @param  array{items: Records, specs: Records, subs: Records}  $records
      * @param  array<string, UploadedFile>  $pictures  Chosen picture files by lower-case file name.
+     * @param  list<string>|null  $columns  What each Items column is, as chosen in the preview.
      * @return array{created: list<Item>, updated: list<Item>, skipped: int, errors: int}
      */
-    public function import(Department $department, User $user, array $records, string $mode, bool $canFixPrice, array $pictures = []): array
+    public function import(Department $department, User $user, array $records, string $mode, bool $canFixPrice, array $pictures = [], ?array $columns = null): array
     {
-        $plan = $this->build($department, $records, $mode, $canFixPrice, $pictures);
+        $plan = $this->build($department, $records, $mode, $canFixPrice, $pictures, $columns);
+
+        if ($plan['needs_name']) {
+            throw ValidationException::withMessages(['file' => self::NEEDS_NAME]);
+        }
         $store = app(QuotationImageStore::class);
         /** @var array<string, int> $stored one stored picture per file name */
         $stored = [];
@@ -256,17 +281,25 @@ final class ItemImporter
     /**
      * @param  array{items: Records, specs: Records, subs: Records}  $records
      * @param  array<string, UploadedFile>  $pictures
-     * @return array{entries: array<string, ItemImportEntry>, problems: list<string>, counts: array{new: int, update: int, skip: int, error: int}, truncated: bool}
+     * @param  list<string>|null  $overrides
+     * @return array{entries: array<string, ItemImportEntry>, problems: list<string>, counts: array{new: int, update: int, skip: int, error: int}, truncated: bool, columns: list<array{index: int, heading: string, field: string, example: ?string}>, header_row: int, needs_name: bool}
      */
-    private function build(Department $department, array $records, string $mode, bool $canFixPrice, array $pictures = []): array
+    private function build(Department $department, array $records, string $mode, bool $canFixPrice, array $pictures = [], ?array $overrides = null): array
     {
         $problems = [];
-        $records = $this->flatten($records) ?? $records;
-        [$itemFields, $itemRows] = $this->table($records['items'], self::ITEM_HEADINGS);
+        $prepared = $this->columns->prepare($records['items'], $overrides);
+        $records['items'] = $prepared['records'];
+        $layout = ['columns' => $prepared['columns'], 'header_row' => $prepared['header_row']];
 
-        if ($itemFields === null || ! in_array('name', $itemFields, true)) {
-            throw ValidationException::withMessages(['file' => 'The Items sheet needs a heading row with at least "Item name".']);
+        if (! in_array('name', array_column($prepared['columns'], 'field'), true)) {
+            // The preview still shows the columns, so the right one can be chosen.
+            return ['entries' => [], 'problems' => [self::NEEDS_NAME], 'counts' => ['new' => 0, 'update' => 0, 'skip' => 0, 'error' => 0], 'truncated' => false, ...$layout, 'needs_name' => true];
         }
+
+        // Read before flatten(), which keeps only the item and spec columns.
+        [$columnSubs, $columnSpecs] = $this->fromColumns($records['items'], $prepared['columns']);
+        $records = $this->flatten($records) ?? $records;
+        [, $itemRows] = $this->table($records['items'], self::ITEM_HEADINGS);
 
         $truncated = count($itemRows) > self::MAX_ITEM_ROWS;
         $itemRows = array_slice($itemRows, 0, self::MAX_ITEM_ROWS);
@@ -364,6 +397,33 @@ final class ItemImporter
             }
         }
 
+        // Columns kept as specs ("Warranty"): added to the item's specs, or
+        // replacing the value of a spec with the same name.
+        foreach ($columnSpecs as $key => $values) {
+            $owner = $entries[$key] ?? null;
+            if ($owner === null) {
+                continue;
+            }
+            $rows = is_array($owner->input['spec_rows'] ?? null) ? array_values($owner->input['spec_rows']) : [];
+            foreach ($values as $name => $value) {
+                $at = null;
+                foreach ($rows as $index => $row) {
+                    if (is_array($row) && mb_strtolower(trim((string) ($row['name'] ?? ''))) === mb_strtolower($name)) {
+                        $at = $index;
+                        break;
+                    }
+                }
+                if ($at !== null && is_array($rows[$at])) {
+                    $rows[$at] = [...$rows[$at], 'value' => $value];
+                } else {
+                    $rows[] = ['section' => self::COLUMN_SPEC_SECTION, 'name' => $name, 'value' => $value, 'unit' => null, 'options' => null, 'follows' => null, 'option_prices' => null, 'option_min_prices' => null, 'option_max_prices' => null, 'note' => null, 'is_key' => false, 'is_printed' => true];
+                }
+                $owner->specCount++;
+            }
+            $owner->input['spec_rows'] = $rows;
+            $owner->hasSpecs = true;
+        }
+
         // Sub-products: an item of this file, a saved item, a catalog product, or a typed name.
         [$subFields, $subRows] = $this->table($records['subs'], self::SUB_HEADINGS);
         $products = Product::query()->where('department_id', $department->id)->where('status', Product::STATUS_ACTIVE)->orderBy('id')->get();
@@ -428,7 +488,73 @@ final class ItemImporter
 
                 $owner->subs[] = $sub;
                 $owner->hasSubs = true;
+                $owner->subsFromSheet = true;
             }
+        }
+
+        // Sub-products named on the item's own line ("Sub-product of").
+        /** @var array<string, true> $savedParentNotes */
+        $savedParentNotes = [];
+        foreach ($columnSubs as $link) {
+            $child = $entries[$link['child']] ?? null;
+            if ($child === null) {
+                continue;
+            }
+
+            $owner = $find($link['parent']);
+            if ($owner === null) {
+                $lower = mb_strtolower($link['parent']);
+                $saved = $existingItems->first(fn (Item $item): bool => $item->code !== null && mb_strtolower($item->code) === $lower)
+                    ?? $existingItems->first(fn (Item $item): bool => mb_strtolower($item->name) === $lower);
+
+                if (! $saved instanceof Item) {
+                    $child->reasons[] = 'Sub-product of "'.$link['parent'].'": no item with this code or name, in the file or saved';
+
+                    continue;
+                }
+
+                // A saved main item that is not in the file: updated with the new link.
+                $key = 'saved'.$saved->id;
+                if (! isset($entries[$key])) {
+                    $entries[$key] = new ItemImportEntry($key, $link['row'], $saved->name, $saved->code, $this->itemInput([], $saved)[0], $saved);
+                    $entries[$key]->status = $mode === self::MODE_UPDATE ? 'update' : 'skip';
+                    $entries[$key]->onlyLinks = true;
+                }
+                $owner = $entries[$key];
+
+                if ($mode !== self::MODE_UPDATE && ! isset($savedParentNotes[$key])) {
+                    $savedParentNotes[$key] = true;
+                    $problems[] = '"'.$saved->name.'" is already saved, so its new sub-products are not added. Choose "Update it from the file" to add them.';
+                }
+            }
+
+            if ($owner === $child) {
+                $child->reasons[] = 'An item cannot be a sub-product of itself';
+
+                continue;
+            }
+
+            $quantity = $link['qty'] === null ? 1.0 : QuotationLineImporter::number($link['qty']);
+            if ($quantity === null) {
+                $child->reasons[] = 'The sub-product quantity "'.$link['qty'].'" is not a number';
+            }
+
+            $owner->subs[] = [
+                'role' => self::role($link['role']),
+                'label' => $link['label'] !== null ? self::label($link['label']) : self::labelForType($child->input['item_type'] ?? null),
+                'follows_main' => self::yes($link['per_main'], true),
+                'default_on' => self::yes($link['default_on'], false),
+                'note' => $link['note'],
+                'name' => $child->name,
+                'quantity' => $quantity ?? 1,
+                // An optional extra is offered at the sub-product's own price.
+                'price' => QuotationLineImporter::number($link['price']) ?? 0,
+                'tax_rate' => QuotationLineImporter::number($link['gst']) ?? 0,
+                'file_child' => $child->key,
+            ];
+            $owner->hasSubs = true;
+            $child->partOf[] = $owner->code ?? $owner->name;
+            $edges[$owner->key][] = $child->key;
         }
 
         // Two (or more) items of the file inside each other.
@@ -439,10 +565,12 @@ final class ItemImporter
         }
 
         foreach ($entries as $entry) {
-            // Updates keep their sub-products when the file has none for them.
-            if ($entry->existing instanceof Item && ! $entry->hasSubs) {
+            // Updates keep their sub-products when the file has none for them;
+            // links from "Sub-product of" columns are added to what is kept.
+            if ($entry->existing instanceof Item && (! $entry->hasSubs || ! $entry->subsFromSheet)) {
                 $kept = $entry->input['sub_products'] ?? [];
-                $entry->subs = is_array($kept) ? array_values(array_filter($kept, 'is_array')) : [];
+                $kept = is_array($kept) ? array_values(array_filter($kept, 'is_array')) : [];
+                $entry->subs = $entry->hasSubs ? $this->mergeSubs($kept, $entry->subs, $entries) : $kept;
             }
 
             if ($entry->reasons !== []) {
@@ -469,7 +597,113 @@ final class ItemImporter
             $counts[$entry->status]++;
         }
 
-        return ['entries' => $entries, 'problems' => array_slice($problems, 0, 50), 'counts' => $counts, 'truncated' => $truncated];
+        return ['entries' => $entries, 'problems' => array_slice($problems, 0, 50), 'counts' => $counts, 'truncated' => $truncated, ...$layout, 'needs_name' => false];
+    }
+
+    /**
+     * What the Items sheet says beyond the item's own fields, from each line
+     * that has an item name: sub-product links ("Sub-product of") and the
+     * values of columns kept as specs.
+     *
+     * @param  Records  $records  The prepared Items sheet (standard headings).
+     * @param  list<array{index: int, heading: string, field: string, example: ?string}>  $columns
+     * @return array{0: list<array{row: int, child: string, parent: string, role: ?string, qty: ?string, default_on: ?string, label: ?string, per_main: ?string, note: ?string, price: ?string, gst: ?string}>, 1: array<string, array<string, string>>}
+     */
+    private function fromColumns(array $records, array $columns): array
+    {
+        $at = [];
+        $specColumns = [];
+        foreach ($columns as $column) {
+            if ($column['field'] === ItemImportColumns::SPEC) {
+                $heading = trim((string) preg_replace('/\s+/u', ' ', $column['heading']));
+                if ($heading !== '') {
+                    $specColumns[$column['index']] = mb_substr($heading, 0, 120);
+                }
+            } elseif ($column['field'] !== ItemImportColumns::IGNORE) {
+                $at[$column['field']] ??= $column['index'];
+            }
+        }
+
+        $links = [];
+        $specs = [];
+        foreach (array_slice($records, 1) as $record) {
+            $cell = function (?int $index) use ($record): ?string {
+                if ($index === null) {
+                    return null;
+                }
+                $value = trim((string) preg_replace('/[ \t]+/u', ' ', (string) ($record['cells'][$index] ?? '')));
+
+                return $value === '' ? null : $value;
+            };
+
+            if ($cell($at['name'] ?? null) === null) {
+                continue;
+            }
+            $key = 'row'.$record['row'];
+
+            foreach ($specColumns as $index => $heading) {
+                $value = $cell($index);
+                if ($value !== null) {
+                    $specs[$key][$heading] = $value;
+                }
+            }
+
+            $parents = preg_split('/\s*[|;]\s*/u', (string) $cell($at['sub_of'] ?? null)) ?: [];
+            foreach (array_unique(array_filter($parents, fn (string $parent): bool => trim($parent) !== '')) as $parent) {
+                $links[] = [
+                    'row' => $record['row'],
+                    'child' => $key,
+                    'parent' => trim($parent),
+                    'role' => $cell($at['sub_role'] ?? null),
+                    'qty' => $cell($at['sub_qty'] ?? null),
+                    'default_on' => $cell($at['sub_default_on'] ?? null),
+                    'label' => $cell($at['sub_label'] ?? null),
+                    'per_main' => $cell($at['sub_per_main'] ?? null),
+                    'note' => $cell($at['sub_note'] ?? null),
+                    'price' => $cell($at['price'] ?? null),
+                    'gst' => $cell($at['tax_rate'] ?? null),
+                ];
+            }
+        }
+
+        return [$links, $specs];
+    }
+
+    /**
+     * The saved sub-products with the file's links added: a link to a
+     * sub-product the item already has replaces it, so importing twice
+     * never doubles it.
+     *
+     * @param  list<array<string, mixed>>  $kept
+     * @param  list<array<string, mixed>>  $added
+     * @param  array<string, ItemImportEntry>  $entries
+     * @return list<array<string, mixed>>
+     */
+    private function mergeSubs(array $kept, array $added, array $entries): array
+    {
+        $identity = function (array $sub) use ($entries): string {
+            $file = $sub['file_child'] ?? null;
+            if (is_string($file)) {
+                $existing = $entries[$file]->existing ?? null;
+
+                return $existing instanceof Item ? 'item:'.$existing->id : 'file:'.$file;
+            }
+            if (is_numeric($sub['child_item_id'] ?? null)) {
+                return 'item:'.(int) $sub['child_item_id'];
+            }
+            if (is_numeric($sub['product_id'] ?? null)) {
+                return 'product:'.(int) $sub['product_id'];
+            }
+
+            return 'name:'.mb_strtolower(trim((string) ($sub['name'] ?? '')));
+        };
+
+        $merged = [];
+        foreach ([...$kept, ...$added] as $sub) {
+            $merged[$identity($sub)] = $sub;
+        }
+
+        return array_values($merged);
     }
 
     /**
@@ -796,6 +1030,12 @@ final class ItemImporter
         return in_array(self::key($value), ['optional', 'extra', 'optional extra', 'extras', 'add on', 'addon'], true)
             ? ItemSubProduct::ROLE_OPTIONAL
             : ItemSubProduct::ROLE_INCLUDED;
+    }
+
+    /** A linked item's own type as its sub-product label (a product reads as an accessory). */
+    private static function labelForType(mixed $type): string
+    {
+        return is_string($type) && isset(ItemSubProduct::LABELS[$type]) ? $type : 'accessory';
     }
 
     private static function label(?string $value): string

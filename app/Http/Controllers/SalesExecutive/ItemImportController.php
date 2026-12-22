@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\SalesExecutive;
 
+use App\Actions\SalesExecutive\ItemImportColumns;
 use App\Actions\SalesExecutive\ItemImporter;
 use App\Actions\SalesExecutive\QuotationLineImporter;
 use App\Actions\SalesExecutive\SalesExecutiveContext;
@@ -50,9 +51,10 @@ class ItemImportController extends Controller
         $department = $this->context->department($request);
 
         return response()->json([
-            ...$this->importer->plan($department, $records, $mode, $this->canFixPrice($request), $this->pictures($request)),
+            ...$this->importer->plan($department, $records, $mode, $this->canFixPrice($request), $this->pictures($request), $this->columns($request)),
             'sheets' => $sheets,
             'mode' => $mode,
+            'choices' => ItemImportColumns::choices(),
         ]);
     }
 
@@ -64,7 +66,7 @@ class ItemImportController extends Controller
         $department = $this->context->department($request);
         $user = $this->context->user($request);
 
-        $result = $this->importer->import($department, $user, $records, $mode, $this->canFixPrice($request), $this->pictures($request));
+        $result = $this->importer->import($department, $user, $records, $mode, $this->canFixPrice($request), $this->pictures($request), $this->columns($request));
 
         app(RecordAuditLog::class)(
             'item.imported',
@@ -153,6 +155,31 @@ class ItemImportController extends Controller
     {
         $this->context->authorize($request, SalesExecutivePermissions::QUOTATIONS_CREATE, Feature::MANUAL_QUOTATION_CREATION);
         abort_unless($this->context->featureEnabled($request, Feature::CSV_IMPORT), 403, 'Importing is not turned on for your department.');
+    }
+
+    /**
+     * What each Items column is, as chosen in the preview's "Match the
+     * columns" (sent as JSON so "leave out", an empty text, survives).
+     *
+     * @return list<string>|null
+     */
+    private function columns(Request $request): ?array
+    {
+        $raw = $request->input('columns');
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+
+        $columns = is_string($raw) ? json_decode($raw, true) : null;
+        $allowed = ItemImportColumns::allowed();
+
+        if (! is_array($columns) || ! array_is_list($columns) || count($columns) > ItemImportColumns::MAX_COLUMNS
+            || array_filter($columns, fn (mixed $field): bool => ! is_string($field) || ! in_array($field, $allowed, true)) !== []) {
+            throw ValidationException::withMessages(['columns' => 'The column choices could not be read. Choose the file again.']);
+        }
+
+        /** @var list<string> $columns */
+        return $columns;
     }
 
     private function canFixPrice(Request $request): bool

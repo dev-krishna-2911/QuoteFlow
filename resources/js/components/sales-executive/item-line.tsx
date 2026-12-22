@@ -38,6 +38,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { keySpecsText } from '@/lib/quotation-item-lines';
+import { gstHint } from '@/lib/gst';
 import { cn } from '@/lib/utils';
 
 /**
@@ -899,6 +900,11 @@ export function ItemLineCard({
                             item.fixed_price && 'bg-slate-50 text-slate-500',
                         )}
                     />
+                    {gstHint(Number(item.tax_rate ?? 0)) && (
+                        <p className="mt-1 text-xs text-slate-500">
+                            {gstHint(Number(item.tax_rate ?? 0))}
+                        </p>
+                    )}
                     {error('tax_rate')}
                 </div>
                 <div>

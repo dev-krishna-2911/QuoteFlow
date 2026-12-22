@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Support\Feature;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\XlsxFixture;
 
 /*
  * Spec choices ("options"), specs that follow another spec's choice, the
@@ -519,4 +520,199 @@ test('the sample brand choices find an item by any brand and price the chosen on
 
     $sub = QuotationItem::query()->where('item_id', $lens->id)->whereNotNull('parent_id')->firstOrFail();
     expect($sub->description)->toBe('Brand: Brand B');
+});
+
+/*
+ * Any layout: sub-products on the item's own line, unknown columns kept as
+ * specs, a title above the headings, and columns chosen in the preview.
+ */
+
+function soCsv(string $name, array $lines): UploadedFile
+{
+    return UploadedFile::fake()->createWithContent($name, implode("\n", $lines)."\n");
+}
+
+function soImport($test, User $user, UploadedFile $file, string $mode = 'skip', ?array $columns = null)
+{
+    $body = ['file' => $file, 'mode' => $mode];
+    if ($columns !== null) {
+        $body['columns'] = json_encode($columns);
+    }
+
+    return $test->actingAs($user)->postJson(route('sales-executive.items.import'), $body);
+}
+
+function soPreview($test, User $user, UploadedFile $file, string $mode = 'skip', ?array $columns = null)
+{
+    $body = ['file' => $file, 'mode' => $mode];
+    if ($columns !== null) {
+        $body['columns'] = json_encode($columns);
+    }
+
+    return $test->actingAs($user)->postJson(route('sales-executive.items.import.preview'), $body);
+}
+
+test('a csv links sub-products on their own line, keeps unknown columns as specs and skips a title row', function () {
+    [, $executive] = soSetup();
+    $file = fn () => soCsv('optics.csv', [
+        'Laser optics price list 2026',
+        'S.No,Item name,Model / code,Item type,Unit,Price (INR),GST %,Warranty,Section,Parameter,Value,Sub-product of,Role,Qty',
+        '1,Focusing lens,LENS-FOCUS,Consumable,nos,220,18,6 months,Optics,Focal length,150 mm,,,',
+        '2,Protective lens window,LENS-PROT,Consumable,set,,18,,Optics,Diameter,30 mm,LENS-FOCUS,Included,2',
+        '3,Optics cleaning kit,CLEAN-KIT,Consumable,set,40,18,,Kit,Contents,Swabs,LENS-FOCUS | NOZZLE-10,Optional,1',
+        '4,Laser cutting nozzle,NOZZLE-10,Consumable,set,15,18,,Nozzle,Nozzle size,1.5 mm,,,',
+    ]);
+
+    $preview = soPreview($this, $executive, $file())->assertOk()
+        ->assertJsonPath('counts', ['new' => 4, 'update' => 0, 'skip' => 0, 'error' => 0])
+        ->assertJsonPath('header_row', 2)
+        ->assertJsonPath('needs_name', false);
+    $fields = collect($preview->json('columns'))->pluck('field', 'heading');
+    expect($fields['S.No'])->toBe('')
+        ->and($fields['Price (INR)'])->toBe('price')
+        ->and($fields['Warranty'])->toBe('spec')
+        ->and($fields['Sub-product of'])->toBe('sub_of')
+        ->and($fields['Qty'])->toBe('sub_qty')
+        ->and(collect($preview->json('rows'))->firstWhere('code', 'CLEAN-KIT')['part_of'])->toBe(['LENS-FOCUS', 'NOZZLE-10']);
+    expect(Item::query()->count())->toBe(0);
+
+    soImport($this, $executive, $file())->assertOk()->assertJsonPath('created', 4)->assertJsonPath('errors', 0);
+
+    $lens = Item::query()->where('code', 'LENS-FOCUS')->with(['subProducts', 'specRows'])->sole();
+    $subs = $lens->subProducts->keyBy('name');
+    expect($subs)->toHaveCount(2)
+        ->and($subs['Protective lens window']->role)->toBe('included')
+        ->and($subs['Protective lens window']->quantity)->toBe(2)
+        ->and($subs['Protective lens window']->child_item_id)->toBe(Item::query()->where('code', 'LENS-PROT')->value('id'))
+        ->and($subs['Optics cleaning kit']->role)->toBe('optional')
+        ->and((float) $subs['Optics cleaning kit']->price)->toBe(40.0)
+        ->and($subs['Optics cleaning kit']->label)->toBe('consumable')
+        ->and($lens->price)->toEqual(220)
+        ->and($lens->specRows->firstWhere('name', 'Warranty')?->value)->toBe('6 months')
+        ->and($lens->specRows->firstWhere('name', 'Focal length')?->value)->toBe('150 mm')
+        ->and($lens->specRows->firstWhere('name', 'S.No'))->toBeNull();
+    expect(Item::query()->where('code', 'NOZZLE-10')->sole()->subProducts()->pluck('name')->all())->toBe(['Optics cleaning kit']);
+
+    // Importing the same file again with Update refreshes the links, never doubles them.
+    soImport($this, $executive, $file(), 'update')->assertOk()->assertJsonPath('errors', 0);
+    expect($lens->fresh()->subProducts()->count())->toBe(2)
+        ->and($lens->fresh()->specRows()->where('name', 'Warranty')->count())->toBe(1);
+});
+
+test('sub-product lines with an unknown main item, the item itself or a loop are problems', function () {
+    [, $executive] = soSetup();
+    $file = soCsv('bad.csv', [
+        'Item name,Code,Price,Sub-product of',
+        'Ghost child,GHOST,10,NOPE-1',
+        'Selfie,SELF,10,SELF',
+        'Loop A,LOOP-A,10,LOOP-B',
+        'Loop B,LOOP-B,10,LOOP-A',
+        'Fine,FINE,10,',
+    ]);
+
+    $rows = collect(soPreview($this, $executive, $file)->assertOk()
+        ->assertJsonPath('counts', ['new' => 1, 'update' => 0, 'skip' => 0, 'error' => 4])
+        ->json('rows'))->keyBy('code');
+
+    expect($rows['GHOST']['reasons'][0])->toContain('no item with this code or name')
+        ->and($rows['SELF']['reasons'])->toContain('An item cannot be a sub-product of itself')
+        ->and($rows['LOOP-A']['reasons'][0])->toContain('contain each other');
+});
+
+test('a saved main item gets new sub-products only on update, keeping the ones it has', function () {
+    [$department, $executive] = soSetup();
+    $machine = Item::query()->create(['department_id' => $department->id, 'name' => 'Fiber laser', 'code' => 'FLC-3015', 'item_type' => 'product', 'unit' => 'nos', 'price' => 1000, 'tax_rate' => 18, 'version' => 1]);
+    $machine->subProducts()->create(['name' => 'Water chiller', 'role' => 'included', 'label' => 'accessory', 'quantity' => 1, 'follows_main' => true, 'default_on' => false, 'price' => 0, 'tax_rate' => 0, 'sort_order' => 0]);
+    $file = fn () => soCsv('extras.csv', [
+        'Item name,Code,Price,Sub-product of,Role',
+        'Fume extractor,FUME-1,650,FLC-3015,Optional',
+    ]);
+
+    $preview = soPreview($this, $executive, $file())->assertOk()
+        ->assertJsonPath('counts', ['new' => 1, 'update' => 0, 'skip' => 1, 'error' => 0]);
+    expect($preview->json('problems.0'))->toContain('Choose "Update it from the file"');
+    soImport($this, $executive, $file())->assertOk();
+    expect($machine->fresh()->subProducts()->pluck('name')->all())->toBe(['Water chiller']);
+
+    // The extractor itself was saved by the first import, so both are updated.
+    soImport($this, $executive, $file(), 'update')->assertOk()->assertJsonPath('updated', 2);
+    $subs = $machine->fresh()->subProducts()->orderBy('sort_order')->get();
+    expect($subs->pluck('name')->all())->toBe(['Water chiller', 'Fume extractor'])
+        ->and((float) $subs[1]->price)->toBe(650.0)
+        ->and($subs[1]->child_item_id)->toBe(Item::query()->where('code', 'FUME-1')->value('id'));
+});
+
+test('the columns can be chosen in the preview when no heading names the item', function () {
+    [, $executive] = soSetup();
+    $file = fn () => soCsv('odd.csv', [
+        'Equipment,Charges,Colour',
+        'Chiller,95000,Blue',
+    ]);
+
+    soPreview($this, $executive, $file())->assertOk()
+        ->assertJsonPath('needs_name', true)
+        ->assertJsonPath('columns.0.heading', 'Equipment')
+        ->assertJsonPath('columns.0.example', 'Chiller')
+        ->assertJsonPath('rows', []);
+    soImport($this, $executive, $file())->assertUnprocessable()->assertJsonValidationErrors('file');
+
+    $choice = ['name', 'price', ''];
+    soPreview($this, $executive, $file(), 'skip', $choice)->assertOk()->assertJsonPath('counts.new', 1);
+    soImport($this, $executive, $file(), 'skip', $choice)->assertOk()->assertJsonPath('created', 1);
+    $item = Item::query()->with('specRows')->sole();
+    expect($item->name)->toBe('Chiller')->and($item->price)->toEqual(95000)->and($item->specRows)->toHaveCount(0);
+
+    // Made-up choices are refused.
+    soPreview($this, $executive, $file(), 'skip', ['name', 'drop_table', ''])->assertUnprocessable()->assertJsonValidationErrors('columns');
+});
+
+test('an excel file can use a sub-products sheet and the sub-product column together', function () {
+    [, $executive] = soSetup();
+    $path = XlsxFixture::make([
+        'Items' => [
+            ['Item name', 'Model / code', 'Price', 'Sub-product of', 'Role'],
+            ['Fiber laser', 'FLC-3015', 1000, null, null],
+            ['Water chiller', 'CH-3000', 95, null, null],
+            ['Fume extractor', 'FUME-1', 65, 'FLC-3015', 'Optional'],
+        ],
+        'Sub-products' => [
+            ['Main code', 'Sub code or name', 'Role', 'Qty'],
+            ['FLC-3015', 'CH-3000', 'Included', 1],
+        ],
+    ]);
+
+    $this->actingAs($executive)->postJson(route('sales-executive.items.import'), [
+        'file' => new UploadedFile($path, 'machines.xlsx', null, null, true),
+        'mode' => 'skip',
+    ])->assertOk()->assertJsonPath('created', 3)->assertJsonPath('errors', 0);
+
+    $ids = Item::query()->pluck('id', 'code');
+    $subs = Item::query()->where('code', 'FLC-3015')->sole()->subProducts()->get()->keyBy('child_item_id');
+    expect($subs)->toHaveCount(2)
+        ->and($subs[$ids['FUME-1']]->role)->toBe('optional')
+        ->and($subs[$ids['CH-3000']]->role)->toBe('included');
+});
+
+test('the website services sample imports with its add-ons linked to each package', function () {
+    [, $executive] = soSetup();
+    $path = base_path('docs/website-services.csv');
+
+    $preview = soPreview($this, $executive, new UploadedFile($path, 'website-services.csv', 'text/csv', null, true))->assertOk();
+    expect($preview->json('problems'))->toBe([])
+        ->and($preview->json('counts'))->toBe(['new' => 19, 'update' => 0, 'skip' => 0, 'error' => 0]);
+
+    soImport($this, $executive, new UploadedFile($path, 'website-services.csv', 'text/csv', null, true))
+        ->assertOk()->assertJsonPath('created', 19)->assertJsonPath('errors', 0);
+
+    $items = Item::query()->with(['subProducts.childItem', 'specRows'])->get()->keyBy('code');
+    $links = fn (string $code, string $role): array => $items[$code]->subProducts->where('role', $role)->map(fn ($sub) => $sub->childItem?->code)->sort()->values()->all();
+
+    expect($links('WEB-ECOM', 'included'))->toBe(['DOMAIN-1Y', 'HOST-1Y', 'PAY-GATEWAY', 'SEO-BASIC', 'SSL-1Y'])
+        ->and($links('WEB-BASIC', 'included'))->toBe(['DOMAIN-1Y'])
+        ->and($links('WEB-BASIC', 'optional'))->toContain('LOGO', 'AMC-1Y', 'EMAIL-5')
+        ->and($links('WEB-LANDING', 'optional'))->toBe(['EMAIL-5', 'LOGO', 'WA-CHAT'])
+        ->and($items['WEB-APP']->min_price)->toEqual(150000)
+        ->and($items['WEB-ECOM']->specRows->firstWhere('name', 'Payment gateway')->value)->toBe('Razorpay / PayU / Stripe')
+        ->and((float) $items['WEB-BASIC']->subProducts->firstWhere('child_item_id', $items['LOGO']->id)->price)->toBe(5000.0)
+        ->and($items['CONTENT-PAGE']->item_type)->toBe('service');
 });
